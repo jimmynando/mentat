@@ -84,10 +84,6 @@ def run_tui(interval: int) -> int:
 
 def cmd_add(conn: sqlite3.Connection, args: argparse.Namespace) -> int:
     url = fetch.normalize_url(args.url)
-    if any(feed.url == url for feed in db.list_feeds_with_unread_counts(conn)):
-        out.print(f"Already subscribed to {escape(url)}")
-        return 0
-
     with out.status(f"Fetching {escape(url)}…"):
         result = asyncio.run(fetch.add_and_fetch(conn, url, args.title))
 
@@ -96,6 +92,11 @@ def cmd_add(conn: sqlite3.Connection, args: argparse.Namespace) -> int:
         return 1
 
     feed = db.get_feed(conn, result.feed_id)
+    if result.already:
+        out.print(f"Already subscribed to {escape(feed.display_title)}")
+        return 0
+    if result.url != url:
+        out.print(f"Found a feed at {escape(result.url)}")
     out.print(
         f"[green]✓[/] Added [bold]{escape(feed.display_title)}[/] "
         f"({result.new} {plural(result.new, 'article')})"
