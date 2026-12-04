@@ -59,11 +59,11 @@ class Article:
 
 
 def default_path() -> Path:
-    """Where the database lives: $RSS_READER_DB, else the XDG data folder."""
-    if override := os.environ.get("RSS_READER_DB"):
+    """Where the database lives: $MENTAT_DB, else the XDG data folder."""
+    if override := os.environ.get("MENTAT_DB"):
         return Path(override)
     data_home = os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share"
-    return Path(data_home) / "rss-reader" / "rss.db"
+    return Path(data_home) / "mentat" / "mentat.db"
 
 
 def connect(path: Path | str | None = None) -> sqlite3.Connection:

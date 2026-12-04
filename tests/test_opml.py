@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from rss_reader import db, opml
+from mentat import db, opml
 
 FIXTURE = Path(__file__).parent / "fixtures" / "feeds.opml"
 

@@ -1,7 +1,7 @@
 import httpx
 import pytest
 
-from rss_reader import db, fetch
+from mentat import db, fetch
 from tests.fakes import ATOM, RSS, fake_client
 
 

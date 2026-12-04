@@ -1,4 +1,4 @@
-"""Command-line entry point: `rss` opens the TUI; subcommands manage feeds."""
+"""Command-line entry point: `mentat` opens the TUI; subcommands manage feeds."""
 
 import argparse
 import asyncio
@@ -10,7 +10,8 @@ from rich.console import Console
 from rich.markup import escape
 from rich.table import Table
 
-from rss_reader import db, fetch, opml
+from mentat import db, fetch, opml
+from mentat.render import plural
 
 out = Console(highlight=False)
 err = Console(stderr=True, highlight=False)
@@ -25,11 +26,11 @@ def positive_int(text: str) -> int:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="rss",
+        prog="mentat",
         description="A terminal RSS reader. Run without a command to open the reader.",
     )
     parser.add_argument(
-        "--version", action="version", version=f"%(prog)s {version('rss-reader')}"
+        "--version", action="version", version=f"%(prog)s {version('mentat')}"
     )
     parser.add_argument(
         "--interval",
@@ -68,7 +69,13 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def run_tui(interval: int) -> int:
-    out.print("The reader screen isn't built yet. For now, try `rss --help`.")
+    from mentat.app import MentatApp  # imported here so other commands start faster
+
+    conn = db.connect()
+    try:
+        MentatApp(conn, interval=interval).run()
+    finally:
+        conn.close()
     return 0
 
 
@@ -76,23 +83,19 @@ def run_tui(interval: int) -> int:
 
 
 def cmd_add(conn: sqlite3.Connection, args: argparse.Namespace) -> int:
-    url = normalize_url(args.url)
+    url = fetch.normalize_url(args.url)
     if any(feed.url == url for feed in db.list_feeds_with_unread_counts(conn)):
         out.print(f"Already subscribed to {escape(url)}")
         return 0
 
-    feed_id = db.add_feed(conn, url, args.title)
     with out.status(f"Fetching {escape(url)}…"):
-        (result,) = asyncio.run(fetch.refresh_feeds(conn, [db.get_feed(conn, feed_id)]))
+        result = asyncio.run(fetch.add_and_fetch(conn, url, args.title))
 
     if result.error:
-        # Don't keep a feed we've never been able to read: it's most likely a typo
-        # or a normal web page.
-        db.remove_feed(conn, feed_id)
         err.print(f"[red]✗[/] Could not add {escape(url)}: {escape(result.error)}")
         return 1
 
-    feed = db.get_feed(conn, feed_id)
+    feed = db.get_feed(conn, result.feed_id)
     out.print(
         f"[green]✓[/] Added [bold]{escape(feed.display_title)}[/] "
         f"({result.new} {plural(result.new, 'article')})"
@@ -112,7 +115,7 @@ def cmd_import(conn: sqlite3.Connection, args: argparse.Namespace) -> int:
 
     out.print(f"[green]✓[/] Imported {added} new {plural(added, 'feed')}")
     if added:
-        out.print("  Run [bold]rss refresh[/] to fetch their articles.")
+        out.print("  Run [bold]mentat refresh[/] to fetch their articles.")
     return 0
 
 
@@ -129,7 +132,7 @@ def cmd_export(conn: sqlite3.Connection, args: argparse.Namespace) -> int:
 def cmd_list(conn: sqlite3.Connection, args: argparse.Namespace) -> int:
     feeds = db.list_feeds_with_unread_counts(conn)
     if not feeds:
-        out.print("No feeds yet. Add one with [bold]rss add URL[/].")
+        out.print("No feeds yet. Add one with [bold]mentat add URL[/].")
         return 0
 
     table = Table(box=None, pad_edge=False, header_style="dim")
@@ -157,7 +160,7 @@ def cmd_list(conn: sqlite3.Connection, args: argparse.Namespace) -> int:
 def cmd_refresh(conn: sqlite3.Connection, args: argparse.Namespace) -> int:
     feeds = db.list_feeds_with_unread_counts(conn)
     if not feeds:
-        out.print("No feeds yet. Add one with [bold]rss add URL[/].")
+        out.print("No feeds yet. Add one with [bold]mentat add URL[/].")
         return 0
 
     with out.status(f"Fetching {len(feeds)} {plural(len(feeds), 'feed')}…"):
@@ -190,16 +193,6 @@ COMMANDS = {
 
 
 # --- helpers -----------------------------------------------------------------
-
-
-def normalize_url(url: str) -> str:
-    """Add https:// when the user leaves it out (`rss add jvns.ca/atom.xml`)."""
-    url = url.strip()
-    return url if "://" in url else f"https://{url}"
-
-
-def plural(count: int, word: str) -> str:
-    return word if count == 1 else f"{word}s"
 
 
 if __name__ == "__main__":
