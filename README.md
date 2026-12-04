@@ -110,4 +110,8 @@ Work happens on a short branch per change, merged into `main` through a pull req
 
 Ideas for later:
 
+- **Search for feeds by topic**: press `/` in the reader (or run `mentat search python`), type a topic, and subscribe to a result with `enter`. With an empty search, browse by category.
+  - Results come first from a built-in catalog of ~500 popular feeds from [awesome-rss-feeds](https://github.com/plenaryapp/awesome-rss-feeds) (public domain). It is instant, works offline and is private.
+  - Then from an online search (Feedly's public search), for niche topics the catalog lacks. This sends your search words to Feedly, so there will be a setting to turn it off.
+  - Planned in four steps: the catalog, `mentat search`, the search screen, then online results.
 - **Open in browser**: an `o` key that opens the current article in your web browser.
