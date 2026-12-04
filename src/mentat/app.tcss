@@ -41,6 +41,9 @@ Screen {
 #articles {
     height: 2fr;
     max-height: 100%;
+    /* One line per article: long titles end in … instead of wrapping. */
+    text-wrap: nowrap;
+    text-overflow: ellipsis;
 }
 
 #reader {

@@ -294,3 +294,13 @@ async def test_changing_theme_saves_it_and_recolours(conn):
         assert config.load() == {"theme": "gruvbox"}
         dot = app.query_one("#feeds").options[0].prompt.columns[0]._cells[0]
         assert dot.style == app.get_css_variables()["accent"]
+
+
+async def test_long_titles_stay_on_one_line(conn):
+    feed = db.list_feeds_with_unread_counts(conn)[0]
+    db.upsert_articles(conn, feed.id, [{"guid": "long", "title": "word " * 60}])
+    app = make_app(conn)
+    async with app.run_test(size=(80, 30)) as pilot:
+        await pilot.pause()
+        articles = app.query_one("#articles")
+        assert articles.virtual_size.height == articles.option_count  # one line each

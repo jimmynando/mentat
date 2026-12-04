@@ -271,20 +271,16 @@ class MentatApp(App):
             row.add_row(marker, Text(feed.display_title, style="dim"), "")
         return row
 
-    def article_prompt(self, article: db.Article, now: datetime) -> Table:
-        row = Table.grid(expand=True, padding=(0, 1, 0, 0))
-        row.add_column(width=1)
-        row.add_column(width=6, justify="right")
-        row.add_column(ratio=1, no_wrap=True, overflow="ellipsis")
-        age = render.relative_age(article.published, now)
+    def article_prompt(self, article: db.Article, now: datetime) -> Text:
+        # One line of plain text rather than a table like feed rows: a feed can
+        # have thousands of articles, and text is ~4x cheaper to draw.
+        age = render.relative_age(article.published, now).ljust(6)
         title = article.title or "(untitled)"
         if article.read:
-            row.add_row("", Text(age, style="dim"), Text(title, style="dim"))
+            parts = ["  ", (age, "dim"), " ", (title, "dim")]
         else:
-            row.add_row(
-                Text("●", style=self.accent()), Text(age), Text(title, style="bold")
-            )
-        return row
+            parts = [("● ", self.accent()), age, " ", (title, "bold")]
+        return Text.assemble(*parts, no_wrap=True, overflow="ellipsis")
 
     # --- selecting things -------------------------------------------------------
 

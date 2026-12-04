@@ -106,7 +106,9 @@ async def fetch_feed(client: httpx.AsyncClient, url: str) -> ParsedFeed:
         raise FeedError(f"HTTP {exc.response.status_code}") from None
     except httpx.RequestError as exc:
         raise FeedError(f"could not connect ({type(exc).__name__})") from None
-    return parse_feed(response.content)
+    # Parsing a big feed can take seconds (a 20 MB podcast feed: ~5 s). Doing it
+    # in a worker thread keeps the event loop, and so the app's screen, responsive.
+    return await asyncio.to_thread(parse_feed, response.content)
 
 
 async def refresh_feeds(
