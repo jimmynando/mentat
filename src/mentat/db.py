@@ -93,6 +93,12 @@ def add_feed(conn: sqlite3.Connection, url: str, title: str | None = None) -> in
     return conn.execute("SELECT id FROM feeds WHERE url = ?", (url,)).fetchone()["id"]
 
 
+def find_feed(conn: sqlite3.Connection, url: str) -> int | None:
+    """The id of the feed with this exact address, or None."""
+    row = conn.execute("SELECT id FROM feeds WHERE url = ?", (url,)).fetchone()
+    return row["id"] if row else None
+
+
 def remove_feed(conn: sqlite3.Connection, feed_id: int) -> None:
     """Delete a feed and (through the foreign key) all of its articles."""
     with conn:

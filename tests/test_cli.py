@@ -77,8 +77,20 @@ def test_add_rejects_a_broken_feed(run, network, tmp_path):
     network["https://web.example.com/"] = b"<html><body>Just a page</body></html>"
     code, _, err = run("add", "https://web.example.com/")
     assert code == 1
-    assert "not a valid RSS or Atom feed" in err
+    assert "doesn't link to one" in err
     assert feeds(tmp_path) == []  # not kept
+
+
+def test_add_finds_the_feed_of_a_web_page(run, network, tmp_path):
+    network["https://blog.example.com"] = (
+        b'<html><head><link rel="alternate" type="application/rss+xml" '
+        b'href="https://rss.example.com/feed"></head></html>'
+    )
+    code, out, _ = run("add", "blog.example.com")
+    assert code == 0
+    assert f"Found a feed at {RSS_URL}" in out
+    assert "Added Sample RSS (3 articles)" in out
+    assert [f.url for f in feeds(tmp_path)] == [RSS_URL]
 
 
 # --- import / export ---------------------------------------------------------

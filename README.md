@@ -7,6 +7,7 @@ A good-looking terminal RSS reader, built with Python and [Textual](https://text
 - Feeds, articles and the article itself side by side, with the article rendered as Markdown
 - Read/unread tracking stored locally, so it works offline
 - Refreshes on start and every 15 minutes while open
+- Subscribe with a site's address: mentat finds its feed for you
 - OPML import and export, to move your feed list from or to another reader
 - 20+ colour themes; your choice is remembered
 
@@ -34,7 +35,8 @@ uv tool uninstall mentat    # to remove it again
 mentat                      # open the reader
 mentat --interval 30        # … refreshing every 30 minutes instead of 15
 
-mentat add jvns.ca/atom.xml # subscribe (https:// is optional); fetched right away
+mentat add jvns.ca          # subscribe to a site's feed (https:// is optional)
+mentat add jvns.ca/atom.xml # … or give the feed address yourself
 mentat import feeds.opml    # subscribe to every feed in an OPML file
 mentat export feeds.opml    # save your feed list as OPML
 mentat list                 # feeds, unread counts and errors
@@ -42,7 +44,7 @@ mentat refresh              # fetch everything now
 mentat --version
 ```
 
-`mentat add` refuses an address that isn't a working feed (a normal web page, say), so typos don't end up in your list.
+Given a normal web page, `mentat add` (and `a` in the reader) looks for the feed the page announces in a `<link rel="alternate">` tag, the same tag browsers use, and subscribes to that. It refuses an address with no working feed, so typos don't end up in your list.
 
 ## Keys
 
@@ -95,7 +97,7 @@ Tests never touch your real database, settings or the internet: `tests/conftest.
 | Module | Job |
 |---|---|
 | `db.py` | SQLite schema and queries |
-| `fetch.py` | download feeds in parallel, parse RSS/Atom, store new articles |
+| `fetch.py` | download feeds in parallel, parse RSS/Atom, find a site's feed, store new articles |
 | `opml.py` | OPML import/export |
 | `render.py` | HTML → Markdown, dates, reading time |
 | `config.py` | the settings file |
@@ -108,5 +110,4 @@ Work happens on a short branch per change, merged into `main` through a pull req
 
 Ideas for later:
 
-- **Feed auto-discovery**: `mentat add jvns.ca` finds the site's feed address on its own (from the `<link rel="alternate">` tag in the page), so you don't have to hunt for `/feed` or `/atom.xml`.
 - **Open in browser**: an `o` key that opens the current article in your web browser.

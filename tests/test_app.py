@@ -160,6 +160,35 @@ async def test_add_feed_dialog(conn, monkeypatch):
         assert len(ids(app, "#feeds")) == 2
 
 
+async def test_add_web_page_finds_its_feed(conn, monkeypatch):
+    routes = {
+        "https://blog.example.com": b'<link rel="alternate" type="application/atom+xml" href="/atom">',
+        "https://blog.example.com/atom": ATOM,
+    }
+    monkeypatch.setattr(fetch, "make_client", lambda: fake_client(routes))
+    db.remove_feed(conn, db.list_feeds_with_unread_counts(conn)[0].id)  # remove Sample Atom
+
+    app = make_app(conn)
+    async with app.run_test(size=SIZE) as pilot:
+        await pilot.press("a", *"blog.example.com", "enter")
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+
+        assert app.query_one("#articles").border_title == "Sample Atom"
+        assert "https://blog.example.com/atom" in {f.url for f in app.feeds.values()}
+
+
+async def test_add_existing_feed_jumps_to_it(conn):
+    app = make_app(conn)
+    async with app.run_test(size=SIZE) as pilot:
+        await pilot.press("a", *"rss.example.com/feed", "enter")
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+
+        assert app.query_one("#articles").border_title == "Sample RSS"
+        assert len(ids(app, "#feeds")) == 2
+
+
 async def test_add_dialog_esc_cancels(conn):
     app = make_app(conn)
     async with app.run_test(size=SIZE) as pilot:

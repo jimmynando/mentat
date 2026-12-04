@@ -152,3 +152,102 @@ async def test_parsing_runs_off_the_main_thread(conn, monkeypatch):
     await fetch.refresh_all(conn, fake_client({"https://rss.example.com/feed": RSS}))
 
     assert threads and threads[0] is not threading.main_thread()
+
+
+# --- auto-discovery ----------------------------------------------------------
+
+PAGE = """<!doctype html>
+<html><head>
+  <link rel="stylesheet" href="/style.css">
+  <link rel="alternate" type="application/json" href="/feed.json">
+  <link rel="alternate" type="application/atom+xml" href="/atom.xml">
+  <link rel="Alternate" type="Application/RSS+XML" href="https://cdn.example.com/rss">
+  <link rel="alternate" type="application/atom+xml" href="atom.xml">
+</head><body><a href="/other.xml">not a link tag</a></body></html>"""
+
+
+def test_find_feed_links():
+    assert fetch.find_feed_links(PAGE, "https://blog.example.com/posts/") == [
+        "https://blog.example.com/atom.xml",  # made absolute
+        "https://cdn.example.com/rss",  # case doesn't matter
+        "https://blog.example.com/posts/atom.xml",  # relative to the page
+    ]
+
+
+def test_find_feed_links_none():
+    assert fetch.find_feed_links("<html><body>hi</body></html>", "https://a.example") == []
+    assert fetch.find_feed_links("", "https://a.example") == []
+
+
+def page_linking_to(href: str) -> bytes:
+    return f'<link rel="alternate" type="application/rss+xml" href="{href}">'.encode()
+
+
+async def test_add_a_feed_directly(conn):
+    client = fake_client({"https://rss.example.com/feed": RSS})
+    result = await fetch.add_and_fetch(conn, "https://rss.example.com/feed", client=client)
+    assert (result.url, result.new, result.error, result.already) == (
+        "https://rss.example.com/feed", 3, None, False
+    )
+    assert db.get_feed(conn, result.feed_id).title == "Sample RSS"
+
+
+async def test_add_a_web_page_subscribes_to_its_feed(conn):
+    client = fake_client({
+        "https://blog.example.com": page_linking_to("/feed.xml"),
+        "https://blog.example.com/feed.xml": RSS,
+    })
+    result = await fetch.add_and_fetch(conn, "https://blog.example.com", client=client)
+    assert result.url == "https://blog.example.com/feed.xml"
+    assert result.new == 3 and result.error is None
+    assert [f.url for f in db.list_feeds_with_unread_counts(conn)] == [result.url]
+
+
+@pytest.mark.parametrize(
+    "routes, message",
+    [
+        ({"https://blog.example.com": b"<html>no feed here</html>"}, "doesn't link to one"),
+        ({"https://blog.example.com": page_linking_to("/gone.xml")}, "could not connect"),
+        ({"https://blog.example.com": 404}, "HTTP 404"),
+    ],
+)
+async def test_add_failures_keep_nothing(conn, routes, message):
+    result = await fetch.add_and_fetch(conn, "https://blog.example.com", client=fake_client(routes))
+    assert message in result.error
+    assert result.feed_id is None
+    assert db.list_feeds_with_unread_counts(conn) == []
+
+
+async def test_add_existing_feed_skips_the_network(conn):
+    feed_id = db.add_feed(conn, "https://rss.example.com/feed")
+    result = await fetch.add_and_fetch(conn, "https://rss.example.com/feed", client=fake_client({}))
+    assert result.already and result.feed_id == feed_id and result.error is None
+
+
+async def test_add_page_whose_feed_we_already_have(conn):
+    feed_id = db.add_feed(conn, "https://rss.example.com/feed", "Mine")
+    client = fake_client({
+        "https://blog.example.com": page_linking_to("https://rss.example.com/feed"),
+        "https://rss.example.com/feed": RSS,
+    })
+    result = await fetch.add_and_fetch(conn, "https://blog.example.com", client=client)
+    assert result.already and result.feed_id == feed_id
+    assert len(db.list_feeds_with_unread_counts(conn)) == 1
+
+
+async def test_relative_links_follow_redirects(conn):
+    """A link is relative to where the page ended up, not to what was typed."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        match str(request.url):
+            case "https://old.example.com/":
+                return httpx.Response(301, headers={"Location": "https://new.example.com/blog/"})
+            case "https://new.example.com/blog/":
+                return httpx.Response(200, content=page_linking_to("feed.xml"))
+            case "https://new.example.com/blog/feed.xml":
+                return httpx.Response(200, content=RSS)
+        return httpx.Response(404)
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler), follow_redirects=True)
+    result = await fetch.add_and_fetch(conn, "https://old.example.com/", client=client)
+    assert result.url == "https://new.example.com/blog/feed.xml"

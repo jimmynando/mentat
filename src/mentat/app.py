@@ -64,14 +64,14 @@ class ReaderPane(VerticalScroll):
 
 
 class AddFeedScreen(ModalScreen[str | None]):
-    """Asks for a feed address. Returns it, or None when cancelled."""
+    """Asks for a feed or website address. Returns it, or None when cancelled."""
 
     BINDINGS = [Binding("escape", "cancel", show=False)]
 
     def compose(self) -> ComposeResult:
         with Vertical(classes="dialog"):
             yield Label("Add a feed", classes="dialog-title")
-            yield Input(placeholder="https://example.com/feed.xml", id="url")
+            yield Input(placeholder="a website (jvns.ca) or a feed address", id="url")
             yield Label("enter to add · esc to cancel", classes="dialog-hint")
 
     @on(Input.Submitted)
@@ -397,10 +397,6 @@ class MentatApp(App):
     @work(group="add")
     async def add_feed(self, url: str) -> None:
         url = fetch.normalize_url(url)
-        for feed in self.feeds.values():
-            if feed.url == url:
-                self.notify(f"Already subscribed to {feed.display_title}", markup=False)
-                return
         self.notify(f"Adding {url}…", timeout=3)
         result = await fetch.add_and_fetch(self.conn, url)
         if result.error:
@@ -408,11 +404,16 @@ class MentatApp(App):
                 f"Could not add {url}: {result.error}", severity="error", markup=False
             )
             return
-        self.feed_id = result.feed_id
+        self.feed_id = result.feed_id  # jump to it, new or not
         self.reload()
         feed = self.feeds[result.feed_id]
+        if result.already:
+            self.notify(f"Already subscribed to {feed.display_title}", markup=False)
+            return
+        found = f" from {result.url}" if result.url != url else ""
         self.notify(
-            f"Added {feed.display_title} ({result.new} {plural(result.new, 'article')})",
+            f"Added {feed.display_title}{found} "
+            f"({result.new} {plural(result.new, 'article')})",
             markup=False,
         )
 

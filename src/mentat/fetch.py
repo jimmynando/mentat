@@ -6,6 +6,8 @@ import sqlite3
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from html.parser import HTMLParser
+from urllib.parse import urljoin
 
 import feedparser
 import httpx
@@ -29,6 +31,15 @@ class FeedResult:
     url: str
     new: int = 0
     error: str | None = None
+
+
+@dataclass
+class AddResult:
+    url: str  # the feed's address: the one found on the page when given a web page
+    feed_id: int | None = None  # None when adding failed
+    new: int = 0
+    error: str | None = None
+    already: bool = False  # the feed was in the list before
 
 
 class FeedError(Exception):
@@ -84,6 +95,41 @@ def _hash(text: str) -> str:
     return "sha1:" + hashlib.sha1(text.encode()).hexdigest()
 
 
+# --- auto-discovery (no network) ---------------------------------------------
+
+FEED_TYPES = {"application/rss+xml", "application/atom+xml", "application/rdf+xml"}
+
+
+class _FeedLinkParser(HTMLParser):
+    """Collects the href of every <link rel="alternate" type="...feed type...">."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.hrefs: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag != "link":
+            return
+        attr = {name: (value or "").strip() for name, value in attrs}
+        rel = attr.get("rel", "").lower().split()  # rel can hold several words
+        if "alternate" in rel and attr.get("type", "").lower() in FEED_TYPES:
+            if attr.get("href"):
+                self.hrefs.append(attr["href"])
+
+
+def find_feed_links(html: str, base_url: str) -> list[str]:
+    """The feed addresses a web page announces, in page order, made absolute.
+
+    Sites announce their feed with a tag like
+    <link rel="alternate" type="application/rss+xml" href="/feed.xml">
+    in the page's <head>; that's how browsers and readers find it.
+    """
+    parser = _FeedLinkParser()
+    parser.feed(html)
+    links = [urljoin(base_url, href) for href in parser.hrefs]
+    return list(dict.fromkeys(links))  # drop repeats, keep order
+
+
 # --- downloading -------------------------------------------------------------
 
 
@@ -95,8 +141,8 @@ def make_client() -> httpx.AsyncClient:
     )
 
 
-async def fetch_feed(client: httpx.AsyncClient, url: str) -> ParsedFeed:
-    """Download and parse one feed. Raises FeedError with a short message."""
+async def download(client: httpx.AsyncClient, url: str) -> httpx.Response:
+    """GET a URL. Raises FeedError with a short message when it fails."""
     try:
         response = await client.get(url)
         response.raise_for_status()
@@ -106,9 +152,40 @@ async def fetch_feed(client: httpx.AsyncClient, url: str) -> ParsedFeed:
         raise FeedError(f"HTTP {exc.response.status_code}") from None
     except httpx.RequestError as exc:
         raise FeedError(f"could not connect ({type(exc).__name__})") from None
+    return response
+
+
+async def parse_in_thread(data: bytes) -> ParsedFeed:
     # Parsing a big feed can take seconds (a 20 MB podcast feed: ~5 s). Doing it
     # in a worker thread keeps the event loop, and so the app's screen, responsive.
-    return await asyncio.to_thread(parse_feed, response.content)
+    return await asyncio.to_thread(parse_feed, data)
+
+
+async def fetch_feed(client: httpx.AsyncClient, url: str) -> ParsedFeed:
+    """Download and parse one feed. Raises FeedError with a short message."""
+    response = await download(client, url)
+    return await parse_in_thread(response.content)
+
+
+async def discover(client: httpx.AsyncClient, url: str) -> tuple[str, ParsedFeed]:
+    """Fetch a feed, or the feed a web page points to. Returns (feed URL, feed).
+
+    This lets people subscribe with a site's address (`jvns.ca`) instead of
+    hunting for its feed address (`jvns.ca/atom.xml`).
+    """
+    response = await download(client, url)
+    try:
+        return url, await parse_in_thread(response.content)
+    except FeedError:
+        pass  # not a feed: maybe a web page that links to one
+    # str(response.url) is the address after redirects, which relative links
+    # in the page are relative to.
+    links = find_feed_links(response.text, str(response.url))
+    if not links:
+        raise FeedError("not a feed, and the page doesn't link to one")
+    # Pages list their main feed first (comment feeds and such come after).
+    feed_url = links[0]
+    return feed_url, await fetch_feed(client, feed_url)
 
 
 async def refresh_feeds(
@@ -154,18 +231,31 @@ async def add_and_fetch(
     url: str,
     title: str | None = None,
     client: httpx.AsyncClient | None = None,
-) -> FeedResult:
-    """Subscribe to a new feed and fetch it right away.
+) -> AddResult:
+    """Subscribe to a feed, or to the feed a web page links to, and fetch it.
 
-    If the first fetch fails, the feed is removed again: it's most likely a typo
-    or a normal web page, and keeping it would leave a feed that never works.
+    Nothing is added when the fetch fails (most likely a typo, or a page
+    without a feed): a feed that never works would only clutter the list.
     The returned result carries the error in that case.
     """
-    feed_id = db.add_feed(conn, url, title)
-    (result,) = await refresh_feeds(conn, [db.get_feed(conn, feed_id)], client)
-    if result.error:
-        db.remove_feed(conn, feed_id)
-    return result
+    if (feed_id := db.find_feed(conn, url)) is not None:
+        return AddResult(url, feed_id, already=True)
+    if client is None:
+        async with make_client() as own_client:
+            return await add_and_fetch(conn, url, title, own_client)
+
+    try:
+        feed_url, parsed = await discover(client, url)
+    except FeedError as exc:
+        return AddResult(url, error=str(exc))
+    # The page may point to a feed we already have under its own address.
+    if (feed_id := db.find_feed(conn, feed_url)) is not None:
+        return AddResult(feed_url, feed_id, already=True)
+
+    feed_id = db.add_feed(conn, feed_url, title)
+    new = db.upsert_articles(conn, feed_id, parsed.articles)
+    db.record_fetch(conn, feed_id, title=parsed.title)
+    return AddResult(feed_url, feed_id, new=new)
 
 
 async def refresh_all(
