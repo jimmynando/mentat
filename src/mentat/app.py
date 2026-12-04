@@ -10,11 +10,12 @@ from textual import on, work
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.content import Content
 from textual.screen import ModalScreen
 from textual.widgets import Footer, Input, Label, Markdown, OptionList, Static
 from textual.widgets.option_list import Option
 
-from mentat import db, fetch, render
+from mentat import config, db, fetch, render
 from mentat.render import plural
 
 DEFAULT_THEME = "tokyo-night"
@@ -33,6 +34,7 @@ NEIGHBOURS = {
 PARENT = {"reader": "articles", "articles": "feeds"}
 
 PLACEHOLDER = "Pick an article and press **enter** to read it."
+SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 
 
 # --- widgets -----------------------------------------------------------------
@@ -123,14 +125,21 @@ class MentatApp(App):
         Binding("escape", "back", show=False),
     ]
 
-    def __init__(self, conn: sqlite3.Connection, interval: int = 15) -> None:
+    def __init__(
+        self, conn: sqlite3.Connection, interval: int = 15, refresh_on_start: bool = True
+    ) -> None:
         super().__init__()
         self.conn = conn
-        self.interval = interval  # minutes between auto-refreshes (step 7)
+        self.interval = interval  # minutes between automatic refreshes
+        self.refresh_on_start = refresh_on_start
         self.feeds: dict[int, db.Feed] = {}
         self.feed_id: int | None = None
         self.open_article_id: int | None = None
         self.unread_only = False
+        self.refreshing = False
+        self.last_refresh: datetime | None = None
+        self.spinner_frame = 0
+        self.saved_theme = DEFAULT_THEME
 
     def compose(self) -> ComposeResult:
         with Horizontal():
@@ -141,14 +150,27 @@ class MentatApp(App):
                     yield Static(id="reader-title", markup=False)
                     yield Static(id="reader-meta", markup=False)
                     yield Markdown(PLACEHOLDER, id="reader-body")
-        yield Footer()
+        with Horizontal(id="bottom-bar"):
+            yield Footer()
+            yield Static(id="status", markup=False)
 
     def on_mount(self) -> None:
-        self.theme = DEFAULT_THEME
+        self.load_theme()
         self.query_one("#feeds").border_title = "Feeds"
         self.set_header(None, None)
         self.reload()
         self.query_one("#feeds").focus()
+
+        # When the feeds were last fetched, even if that was in an earlier session.
+        fetched = [f.last_fetched for f in self.feeds.values() if f.last_fetched]
+        if fetched:
+            self.last_refresh = datetime.fromisoformat(max(fetched))
+        self.spinner = self.set_interval(0.1, self.spin, pause=True)
+        self.set_interval(30, self.update_status)  # keep "2m ago" current
+        self.set_interval(self.interval * 60, lambda: self.start_refresh(quiet=True))
+        self.update_status()
+        if self.refresh_on_start:
+            self.start_refresh(quiet=True)
 
     # --- loading data into the panes ------------------------------------------
 
@@ -197,13 +219,20 @@ class MentatApp(App):
         self.update_titles()
 
     def update_titles(self) -> None:
+        # Content(...) is plain text: a feed called "My [news]" must not be read
+        # as Textual markup.
         articles = self.query_one("#articles")
         feed = self.feeds.get(self.feed_id)
-        articles.border_title = feed.display_title if feed else "Articles"
-        subtitle = f"{feed.unread} unread" if feed else ""
+        articles.border_title = Content(feed.display_title if feed else "Articles")
+
+        parts: list[str | tuple[str, str]] = []
+        if feed and feed.last_error:
+            parts += [(f"! {feed.last_error}", self.color("error")), " · "]
+        if feed:
+            parts.append(f"{feed.unread} unread")
         if self.unread_only:
-            subtitle += " · unread only"
-        articles.border_subtitle = subtitle
+            parts.append(" · unread only")
+        articles.border_subtitle = Content.assemble(*parts)
 
     def empty_hint(self) -> str:
         if not self.feeds:
@@ -214,22 +243,32 @@ class MentatApp(App):
 
     # --- how rows look ---------------------------------------------------------
 
+    def color(self, name: str) -> str:
+        """A colour from the active theme, e.g. "accent" or "error"."""
+        return self.get_css_variables()[name]
+
     def accent(self) -> str:
-        return self.get_css_variables()["accent"]
+        return self.color("accent")
 
     def feed_prompt(self, feed: db.Feed) -> Table:
         row = Table.grid(expand=True, padding=(0, 1, 0, 0))
         row.add_column(width=1)
         row.add_column(ratio=1, no_wrap=True, overflow="ellipsis")
         row.add_column(justify="right")
+        if feed.last_error:
+            marker = Text("!", style=f"bold {self.color('error')}")
+        elif feed.unread:
+            marker = Text("●", style=self.accent())
+        else:
+            marker = Text("")
         if feed.unread:
             row.add_row(
-                Text("●", style=self.accent()),
+                marker,
                 Text(feed.display_title, style="bold"),
                 Text(str(feed.unread), style=self.accent()),
             )
         else:
-            row.add_row("", Text(feed.display_title, style="dim"), "")
+            row.add_row(marker, Text(feed.display_title, style="dim"), "")
         return row
 
     def article_prompt(self, article: db.Article, now: datetime) -> Table:
@@ -364,7 +403,7 @@ class MentatApp(App):
         url = fetch.normalize_url(url)
         for feed in self.feeds.values():
             if feed.url == url:
-                self.notify(f"Already subscribed to {feed.display_title}")
+                self.notify(f"Already subscribed to {feed.display_title}", markup=False)
                 return
         self.notify(f"Adding {url}…", timeout=3)
         result = await fetch.add_and_fetch(self.conn, url)
@@ -398,22 +437,80 @@ class MentatApp(App):
 
         self.push_screen(ConfirmScreen(f"Delete “{feed.display_title}”?"), answered)
 
-    def action_refresh_feeds(self) -> None:
-        self.refresh_feeds()
+    # --- refreshing --------------------------------------------------------------
 
-    @work(exclusive=True, group="refresh")
-    async def refresh_feeds(self) -> None:
-        if not self.feeds:
-            self.notify("No feeds yet. Press a to add one.")
+    def action_refresh_feeds(self) -> None:
+        self.start_refresh(quiet=False)
+
+    def start_refresh(self, quiet: bool) -> None:
+        """Fetch all feeds in the background, unless a refresh is already running.
+
+        quiet=True is for automatic refreshes: they only speak up when there's
+        something new, and leave errors to the ! markers in the feed list.
+        """
+        if self.refreshing:
             return
-        self.notify("Refreshing…", timeout=2)
-        results = await fetch.refresh_all(self.conn)
+        if not self.feeds:
+            if not quiet:
+                self.notify("No feeds yet. Press a to add one.")
+            return
+        self.refreshing = True
+        self.spinner.resume()
+        self.update_status()
+        self.refresh_worker(quiet)
+
+    @work(group="refresh")
+    async def refresh_worker(self, quiet: bool) -> None:
+        try:
+            results = await fetch.refresh_all(self.conn)
+        finally:
+            self.refreshing = False
+            self.spinner.pause()
+        self.last_refresh = datetime.now(UTC)
         self.reload()
+        self.update_status()
 
         new = sum(r.new for r in results)
         failed = [r for r in results if r.error]
+        if quiet and not new:
+            return
         message = f"{new} new {plural(new, 'article')}"
-        if failed:
+        if failed and not quiet:
             names = ", ".join(self.feeds[r.feed_id].display_title for r in failed)
             message += f"\n{len(failed)} failed: {names}"
-        self.notify(message, severity="warning" if failed else "information", markup=False)
+        self.notify(
+            message,
+            severity="warning" if failed and not quiet else "information",
+            markup=False,
+        )
+
+    def spin(self) -> None:
+        self.spinner_frame = (self.spinner_frame + 1) % len(SPINNER)
+        self.update_status()
+
+    def update_status(self) -> None:
+        """The corner text: a spinner while fetching, otherwise how fresh things are."""
+        if self.refreshing:
+            text = f"{SPINNER[self.spinner_frame]} refreshing…"
+        elif self.last_refresh:
+            age = render.relative_age(self.last_refresh.isoformat())
+            text = "updated just now" if age == "now" else f"updated {age} ago"
+        else:
+            text = ""
+        self.query_one("#status", Static).update(text)
+
+    # --- theme -------------------------------------------------------------------
+
+    def load_theme(self) -> None:
+        """Use the theme saved last time, and save it again whenever it changes."""
+        saved = config.load().get("theme")
+        if saved in self.available_themes:
+            self.saved_theme = saved
+        self.theme = self.saved_theme
+        self.theme_changed_signal.subscribe(self, self.theme_changed)
+
+    def theme_changed(self, theme) -> None:
+        self.reload()  # rows carry their own colours, so redraw them
+        if theme.name != self.saved_theme:
+            self.saved_theme = theme.name
+            config.set_value("theme", theme.name)

@@ -106,3 +106,22 @@ ModalScreen {
     color: $foreground-muted;
     margin-top: 1;
 }
+
+/* --- bottom bar: key hints on the left, refresh status on the right ------- */
+
+#bottom-bar {
+    dock: bottom;
+    height: 1;
+    background: $footer-background;
+}
+
+#bottom-bar > Footer {
+    dock: none;
+    width: 1fr;
+}
+
+#status {
+    width: auto;
+    padding: 0 1;
+    color: $footer-foreground;
+}
