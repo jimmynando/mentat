@@ -112,6 +112,10 @@ def list_feeds_with_unread_counts(conn: sqlite3.Connection) -> list[Feed]:
     return [Feed(**dict(row)) for row in rows]
 
 
+def get_feed(conn: sqlite3.Connection, feed_id: int) -> Feed | None:
+    return next((f for f in list_feeds_with_unread_counts(conn) if f.id == feed_id), None)
+
+
 def record_fetch(
     conn: sqlite3.Connection,
     feed_id: int,

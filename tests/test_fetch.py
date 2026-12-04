@@ -1,13 +1,8 @@
-from pathlib import Path
-
 import httpx
 import pytest
 
 from rss_reader import db, fetch
-
-FIXTURES = Path(__file__).parent / "fixtures"
-RSS = (FIXTURES / "sample_rss.xml").read_bytes()
-ATOM = (FIXTURES / "sample_atom.xml").read_bytes()
+from tests.fakes import ATOM, RSS, fake_client
 
 
 @pytest.fixture
@@ -15,24 +10,6 @@ def conn(tmp_path):
     connection = db.connect(tmp_path / "test.db")
     yield connection
     connection.close()
-
-
-def fake_client(routes: dict) -> httpx.AsyncClient:
-    """An httpx client that answers from `routes` instead of the network.
-
-    Each value is either bytes (served with status 200), an int status code,
-    or an exception to raise.
-    """
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        answer = routes[str(request.url)]
-        if isinstance(answer, Exception):
-            raise answer
-        if isinstance(answer, int):
-            return httpx.Response(answer)
-        return httpx.Response(200, content=answer)
-
-    return httpx.AsyncClient(transport=httpx.MockTransport(handler))
 
 
 # --- parsing -----------------------------------------------------------------
