@@ -1,9 +1,13 @@
 """Drive the real app with Textual's pilot (a simulated keyboard and screen)."""
 
-import pytest
+import asyncio
 
-from mentat import db, fetch
-from mentat.app import MentatApp
+import httpx
+import pytest
+from textual.content import Content
+
+from mentat import config, db, fetch
+from mentat.app import DEFAULT_THEME, MentatApp
 from tests.fakes import ATOM, RSS, fake_client
 
 SIZE = (120, 36)
@@ -22,6 +26,11 @@ def conn(tmp_path):
     connection.close()
 
 
+def make_app(conn, **options):
+    """The app without its startup refresh, so tests control when fetching happens."""
+    return MentatApp(conn, refresh_on_start=False, **options)
+
+
 def ids(app, selector):
     """The ids of the (enabled) rows in one of the lists."""
     return [o.id for o in app.query_one(selector).options if not o.disabled]
@@ -32,7 +41,7 @@ def unread(conn):
 
 
 async def test_starts_on_first_feed(conn):
-    app = MentatApp(conn)
+    app = make_app(conn)
     async with app.run_test(size=SIZE):
         assert app.focused.id == "feeds"
         assert len(ids(app, "#feeds")) == 2
@@ -42,7 +51,7 @@ async def test_starts_on_first_feed(conn):
 
 
 async def test_enter_opens_article_and_marks_it_read(conn):
-    app = MentatApp(conn)
+    app = make_app(conn)
     async with app.run_test(size=SIZE) as pilot:
         await pilot.press("enter")  # feed -> its articles
         assert app.focused.id == "articles"
@@ -56,14 +65,14 @@ async def test_enter_opens_article_and_marks_it_read(conn):
 
 
 async def test_moving_highlight_does_not_mark_read(conn):
-    app = MentatApp(conn)
+    app = make_app(conn)
     async with app.run_test(size=SIZE) as pilot:
         await pilot.press("enter", "j", "k", "j")
         assert unread(conn) == {"Sample Atom": 2, "Sample RSS": 3}
 
 
 async def test_j_k_switch_feeds(conn):
-    app = MentatApp(conn)
+    app = make_app(conn)
     async with app.run_test(size=SIZE) as pilot:
         await pilot.press("j")
         await pilot.pause()
@@ -72,7 +81,7 @@ async def test_j_k_switch_feeds(conn):
 
 
 async def test_ctrl_arrows_and_esc_move_between_panes(conn):
-    app = MentatApp(conn)
+    app = make_app(conn)
     async with app.run_test(size=SIZE) as pilot:
         steps = [
             ("ctrl+right", "articles"),
@@ -95,7 +104,7 @@ async def test_ctrl_arrows_and_esc_move_between_panes(conn):
 
 
 async def test_m_toggles_read(conn):
-    app = MentatApp(conn)
+    app = make_app(conn)
     async with app.run_test(size=SIZE) as pilot:
         await pilot.press("ctrl+right", "m")
         assert unread(conn)["Sample Atom"] == 1
@@ -104,7 +113,7 @@ async def test_m_toggles_read(conn):
 
 
 async def test_mark_all_read(conn):
-    app = MentatApp(conn)
+    app = make_app(conn)
     async with app.run_test(size=SIZE) as pilot:
         await pilot.press("A")
         assert unread(conn) == {"Sample Atom": 0, "Sample RSS": 3}
@@ -112,7 +121,7 @@ async def test_mark_all_read(conn):
 
 
 async def test_unread_only(conn):
-    app = MentatApp(conn)
+    app = make_app(conn)
     async with app.run_test(size=SIZE) as pilot:
         await pilot.press("enter", "enter")  # read the first article
         await pilot.press("u")
@@ -123,7 +132,7 @@ async def test_unread_only(conn):
 
 
 async def test_delete_asks_first(conn):
-    app = MentatApp(conn)
+    app = make_app(conn)
     async with app.run_test(size=SIZE) as pilot:
         await pilot.press("d", "n")
         assert len(db.list_feeds_with_unread_counts(conn)) == 2
@@ -139,7 +148,7 @@ async def test_add_feed_dialog(conn, monkeypatch):
     monkeypatch.setattr(fetch, "make_client", lambda: fake_client(routes))
     db.remove_feed(conn, db.list_feeds_with_unread_counts(conn)[1].id)  # remove Sample RSS
 
-    app = MentatApp(conn)
+    app = make_app(conn)
     async with app.run_test(size=SIZE) as pilot:
         await pilot.press("a")
         await pilot.press(*"new.example.com/feed")  # https:// is added for us
@@ -152,7 +161,7 @@ async def test_add_feed_dialog(conn, monkeypatch):
 
 
 async def test_add_dialog_esc_cancels(conn):
-    app = MentatApp(conn)
+    app = make_app(conn)
     async with app.run_test(size=SIZE) as pilot:
         await pilot.press("a", "x", "escape")
         assert len(ids(app, "#feeds")) == 2
@@ -160,7 +169,7 @@ async def test_add_dialog_esc_cancels(conn):
 
 
 async def test_typing_in_dialog_does_not_trigger_shortcuts(conn):
-    app = MentatApp(conn)
+    app = make_app(conn)
     async with app.run_test(size=SIZE) as pilot:
         await pilot.press("a", "q", "d", "r", "m", "escape")  # would quit/delete/…
         assert app.is_running
@@ -173,7 +182,7 @@ async def test_refresh(conn, monkeypatch):
     routes = {"https://rss.example.com/feed": new_rss, "https://atom.example.com/feed": 500}
     monkeypatch.setattr(fetch, "make_client", lambda: fake_client(routes))
 
-    app = MentatApp(conn)
+    app = make_app(conn)
     async with app.run_test(size=SIZE) as pilot:
         await pilot.press("r")
         await app.workers.wait_for_complete()
@@ -184,10 +193,104 @@ async def test_refresh(conn, monkeypatch):
 
 async def test_empty_database_shows_hint(tmp_path):
     conn = db.connect(tmp_path / "empty.db")
-    app = MentatApp(conn)
+    app = make_app(conn)
     async with app.run_test(size=SIZE) as pilot:
         (option,) = app.query_one("#articles").options
         assert "Press a to add one" in str(option.prompt)
         await pilot.press("enter", "m", "A", "d", "u")  # nothing to act on: no crash
         assert app.is_running
     conn.close()
+
+
+# --- step 7: refreshing, status, errors, theme -------------------------------
+
+
+async def test_refreshes_on_start(conn, monkeypatch):
+    routes = {"https://rss.example.com/feed": RSS.replace(b"rss-1", b"rss-1-new")}
+    monkeypatch.setattr(fetch, "make_client", lambda: fake_client(routes))
+
+    app = MentatApp(conn)  # the real default: refresh on start
+    async with app.run_test(size=SIZE) as pilot:
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        assert unread(conn)["Sample RSS"] == 4
+        assert str(app.query_one("#status").content) == "updated just now"
+
+
+async def test_status_shows_previous_fetch_time(conn):
+    conn.execute("UPDATE feeds SET last_fetched = '2026-01-01T00:00:00+00:00'")
+    conn.commit()
+    app = make_app(conn)
+    async with app.run_test(size=SIZE):
+        assert str(app.query_one("#status").content).startswith("updated ")
+        assert app.last_refresh.year == 2026
+
+
+async def test_second_refresh_waits_for_the_first(conn, monkeypatch):
+    requests = []
+
+    async def slow_network(request):
+        requests.append(request.url)
+        await asyncio.sleep(0.3)  # still downloading when r is pressed again
+        return httpx.Response(200, content=RSS)
+
+    monkeypatch.setattr(
+        fetch, "make_client", lambda: httpx.AsyncClient(transport=httpx.MockTransport(slow_network))
+    )
+    app = make_app(conn)
+    async with app.run_test(size=SIZE):
+        for _ in range(3):  # like pressing r three times in a row
+            app.action_refresh_feeds()
+        assert app.refreshing
+        assert "refreshing" in str(app.query_one("#status").content)
+        await app.workers.wait_for_complete()
+        assert len(requests) == 2  # one refresh of the two feeds, not three
+
+
+async def test_failed_feed_is_marked(conn):
+    atom = next(f for f in db.list_feeds_with_unread_counts(conn) if f.title == "Sample Atom")
+    db.record_fetch(conn, atom.id, error="timed out")
+    app = make_app(conn)
+    async with app.run_test(size=SIZE):
+        first_feed = app.query_one("#feeds").options[0].prompt
+        marker = first_feed.columns[0]._cells[0]
+        assert str(marker) == "!"
+        assert "! timed out" in str(app.query_one("#articles").border_subtitle)
+
+
+async def test_brackets_in_feed_title_are_kept(conn):
+    feed = db.list_feeds_with_unread_counts(conn)[0]
+    conn.execute("UPDATE feeds SET title = ? WHERE id = ?", ("My [bold]news[/] [x]", feed.id))
+    conn.commit()
+    app = make_app(conn)
+    async with app.run_test(size=SIZE):
+        shown = Content.from_markup(app.query_one("#articles").border_title).plain
+        assert shown == "My [bold]news[/] [x]"
+
+
+async def test_theme_is_loaded_from_config(conn):
+    config.set_value("theme", "nord")
+    app = make_app(conn)
+    async with app.run_test(size=SIZE):
+        assert app.theme == "nord"
+
+
+async def test_unknown_theme_falls_back_to_default(conn):
+    config.set_value("theme", "no-such-theme")
+    app = make_app(conn)
+    async with app.run_test(size=SIZE):
+        assert app.theme == DEFAULT_THEME
+
+
+async def test_changing_theme_saves_it_and_recolours(conn):
+    app = make_app(conn)
+    async with app.run_test(size=SIZE) as pilot:
+        await pilot.pause()
+        assert not config.path().exists()  # starting up doesn't write settings
+
+        app.theme = "gruvbox"
+        await pilot.pause()
+
+        assert config.load() == {"theme": "gruvbox"}
+        dot = app.query_one("#feeds").options[0].prompt.columns[0]._cells[0]
+        assert dot.style == app.get_css_variables()["accent"]
