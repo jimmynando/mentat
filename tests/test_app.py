@@ -202,7 +202,7 @@ async def test_empty_database_shows_hint(tmp_path):
     conn.close()
 
 
-# --- step 7: refreshing, status, errors, theme -------------------------------
+# --- refreshing, status, errors, theme ---------------------------------------
 
 
 async def test_refreshes_on_start(conn, monkeypatch):
