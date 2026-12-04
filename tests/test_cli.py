@@ -1,0 +1,183 @@
+import io
+
+import pytest
+from rich.console import Console
+
+from rss_reader import cli, db, fetch
+from tests.fakes import ATOM, FIXTURES, RSS, fake_client
+
+RSS_URL = "https://rss.example.com/feed"
+ATOM_URL = "https://atom.example.com/feed"
+
+
+@pytest.fixture
+def network(monkeypatch):
+    """URL -> answer map that replaces the internet for these tests."""
+    routes = {RSS_URL: RSS, ATOM_URL: ATOM}
+    monkeypatch.setattr(fetch, "make_client", lambda: fake_client(routes))
+    return routes
+
+
+@pytest.fixture
+def run(tmp_path, monkeypatch, network):
+    """Run `rss ARGS...` against a temporary database; returns (code, stdout, stderr)."""
+    monkeypatch.setenv("RSS_READER_DB", str(tmp_path / "test.db"))
+
+    def _run(*args):
+        out = Console(record=True, width=200, file=io.StringIO())
+        err = Console(record=True, width=200, file=io.StringIO())
+        monkeypatch.setattr(cli, "out", out)
+        monkeypatch.setattr(cli, "err", err)
+        code = cli.main(list(args))
+        return code, out.export_text(), err.export_text()
+
+    return _run
+
+
+def feeds(tmp_path):
+    conn = db.connect(tmp_path / "test.db")
+    try:
+        return db.list_feeds_with_unread_counts(conn)
+    finally:
+        conn.close()
+
+
+# --- add ---------------------------------------------------------------------
+
+
+def test_add_fetches_and_names_the_feed(run, tmp_path):
+    code, out, _ = run("add", RSS_URL)
+    assert code == 0
+    assert "Added Sample RSS (3 articles)" in out
+    (feed,) = feeds(tmp_path)
+    assert feed.title == "Sample RSS" and feed.unread == 3
+
+
+def test_add_adds_https_when_missing(run, tmp_path):
+    assert run("add", "rss.example.com/feed")[0] == 0
+    assert feeds(tmp_path)[0].url == RSS_URL
+
+
+def test_add_with_own_title(run, tmp_path):
+    code, out, _ = run("add", RSS_URL, "--title", "My [news]")
+    assert code == 0
+    assert "Added My [news]" in out  # brackets aren't swallowed as Rich markup
+    assert feeds(tmp_path)[0].title == "My [news]"
+
+
+def test_add_twice(run, tmp_path):
+    run("add", RSS_URL)
+    code, out, _ = run("add", RSS_URL)
+    assert code == 0
+    assert "Already subscribed" in out
+    assert len(feeds(tmp_path)) == 1
+
+
+def test_add_rejects_a_broken_feed(run, network, tmp_path):
+    network["https://web.example.com/"] = b"<html><body>Just a page</body></html>"
+    code, _, err = run("add", "https://web.example.com/")
+    assert code == 1
+    assert "not a valid RSS or Atom feed" in err
+    assert feeds(tmp_path) == []  # not kept
+
+
+# --- import / export ---------------------------------------------------------
+
+
+def test_import(run, tmp_path):
+    code, out, _ = run("import", str(FIXTURES / "feeds.opml"))
+    assert code == 0
+    assert "Imported 4 new feeds" in out
+    assert "rss refresh" in out
+    assert len(feeds(tmp_path)) == 4
+
+
+def test_import_missing_file(run, tmp_path):
+    code, _, err = run("import", str(tmp_path / "nope.opml"))
+    assert code == 1
+    assert "No such file" in err
+
+
+def test_import_invalid_file(run, tmp_path):
+    bad = tmp_path / "bad.opml"
+    bad.write_text("not xml")
+    code, _, err = run("import", str(bad))
+    assert code == 1
+    assert "not a valid OPML file" in err
+
+
+def test_export(run, tmp_path):
+    run("add", RSS_URL)
+    out_file = tmp_path / "out.opml"
+    code, out, _ = run("export", str(out_file))
+    assert code == 0
+    assert "Exported 1 feed to" in out
+    assert RSS_URL in out_file.read_text()
+
+
+def test_export_to_missing_folder(run, tmp_path):
+    code, _, err = run("export", str(tmp_path / "no" / "such" / "dir.opml"))
+    assert code == 1
+    assert "Could not write" in err
+
+
+# --- list / refresh ----------------------------------------------------------
+
+
+def test_list_empty(run):
+    code, out, _ = run("list")
+    assert code == 0
+    assert "No feeds yet" in out
+
+
+def test_list_shows_counts_and_errors(run, network):
+    run("add", RSS_URL)
+    run("add", ATOM_URL)
+    network[ATOM_URL] = 503
+    run("refresh")
+
+    code, out, _ = run("list")
+
+    assert code == 0
+    rss_line = next(line for line in out.splitlines() if "Sample RSS" in line)
+    atom_line = next(line for line in out.splitlines() if "Sample Atom" in line)
+    assert rss_line.split()[0] == "3" and "✓" in rss_line
+    assert "✗ HTTP 503" in atom_line
+
+
+def test_refresh_reports_each_feed(run, network):
+    run("add", RSS_URL)
+    run("add", ATOM_URL)
+    network[RSS_URL] = RSS.replace(b"rss-1", b"rss-1-new")  # one new article
+    network[ATOM_URL] = 404
+
+    code, out, _ = run("refresh")
+
+    assert code == 0
+    assert "✓ Sample RSS: 1 new" in out
+    assert "✗ Sample Atom: HTTP 404" in out
+    assert "1 new article, 1 feed failed" in out
+
+
+def test_refresh_without_feeds(run):
+    assert "No feeds yet" in run("refresh")[1]
+
+
+# --- no command --------------------------------------------------------------
+
+
+def test_no_command_opens_the_reader(run):
+    assert run()[0] == 0
+
+
+def test_interval_must_be_positive(run):
+    with pytest.raises(SystemExit) as exc:
+        run("--interval", "0")
+    assert exc.value.code == 2  # argparse's "bad arguments" code
+
+
+def test_version(run, capsys):
+    with pytest.raises(SystemExit) as exc:
+        run("--version")
+    assert exc.value.code == 0
+    assert capsys.readouterr().out.strip() == "rss 0.1.0"

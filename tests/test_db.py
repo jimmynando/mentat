@@ -38,6 +38,12 @@ def test_add_feed_is_idempotent(conn):
     assert len(db.list_feeds_with_unread_counts(conn)) == 1
 
 
+def test_get_feed(conn):
+    feed_id = db.add_feed(conn, "https://example.com/feed", "Example")
+    assert db.get_feed(conn, feed_id).title == "Example"
+    assert db.get_feed(conn, feed_id + 1) is None
+
+
 def test_display_title_falls_back_to_url(conn):
     db.add_feed(conn, "https://example.com/feed")
     (feed,) = db.list_feeds_with_unread_counts(conn)
