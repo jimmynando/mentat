@@ -1,6 +1,6 @@
 import pytest
 
-from rss_reader import db
+from mentat import db
 
 
 @pytest.fixture
@@ -15,18 +15,18 @@ def article(guid, published=None, **extra):
 
 
 def test_default_path_uses_env_override(monkeypatch, tmp_path):
-    monkeypatch.setenv("RSS_READER_DB", str(tmp_path / "x.db"))
+    monkeypatch.setenv("MENTAT_DB", str(tmp_path / "x.db"))
     assert db.default_path() == tmp_path / "x.db"
 
 
 def test_default_path_uses_xdg_data_home(monkeypatch, tmp_path):
-    monkeypatch.delenv("RSS_READER_DB", raising=False)
+    monkeypatch.delenv("MENTAT_DB", raising=False)
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
-    assert db.default_path() == tmp_path / "rss-reader" / "rss.db"
+    assert db.default_path() == tmp_path / "mentat" / "mentat.db"
 
 
 def test_connect_creates_parent_folders(tmp_path):
-    path = tmp_path / "a" / "b" / "rss.db"
+    path = tmp_path / "a" / "b" / "mentat.db"
     db.connect(path).close()
     assert path.exists()
 

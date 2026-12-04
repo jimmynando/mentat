@@ -3,7 +3,7 @@ import io
 import pytest
 from rich.console import Console
 
-from rss_reader import cli, db, fetch
+from mentat import cli, db, fetch
 from tests.fakes import ATOM, FIXTURES, RSS, fake_client
 
 RSS_URL = "https://rss.example.com/feed"
@@ -20,8 +20,8 @@ def network(monkeypatch):
 
 @pytest.fixture
 def run(tmp_path, monkeypatch, network):
-    """Run `rss ARGS...` against a temporary database; returns (code, stdout, stderr)."""
-    monkeypatch.setenv("RSS_READER_DB", str(tmp_path / "test.db"))
+    """Run `mentat ARGS...` against a temporary database; returns (code, stdout, stderr)."""
+    monkeypatch.setenv("MENTAT_DB", str(tmp_path / "test.db"))
 
     def _run(*args):
         out = Console(record=True, width=200, file=io.StringIO())
@@ -88,7 +88,7 @@ def test_import(run, tmp_path):
     code, out, _ = run("import", str(FIXTURES / "feeds.opml"))
     assert code == 0
     assert "Imported 4 new feeds" in out
-    assert "rss refresh" in out
+    assert "mentat refresh" in out
     assert len(feeds(tmp_path)) == 4
 
 
@@ -166,8 +166,13 @@ def test_refresh_without_feeds(run):
 # --- no command --------------------------------------------------------------
 
 
-def test_no_command_opens_the_reader(run):
-    assert run()[0] == 0
+def test_no_command_opens_the_reader(run, monkeypatch):
+    from mentat.app import MentatApp
+
+    started = []
+    monkeypatch.setattr(MentatApp, "run", lambda self: started.append(self.interval))
+    assert run("--interval", "5")[0] == 0
+    assert started == [5]  # the app ran (without opening a real screen)
 
 
 def test_interval_must_be_positive(run):
@@ -180,4 +185,4 @@ def test_version(run, capsys):
     with pytest.raises(SystemExit) as exc:
         run("--version")
     assert exc.value.code == 0
-    assert capsys.readouterr().out.strip() == "rss 0.1.0"
+    assert capsys.readouterr().out.strip() == "mentat 0.1.0"

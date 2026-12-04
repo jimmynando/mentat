@@ -1,0 +1,108 @@
+/* Layout and looks. $accent, $panel, … are colours from the active theme. */
+
+Screen {
+    background: $background;
+}
+
+/* Thin, quiet scrollbars that only brighten when you use them. */
+* {
+    scrollbar-size-vertical: 1;
+    scrollbar-color: $panel;
+    scrollbar-color-hover: $foreground-muted;
+    scrollbar-color-active: $accent;
+    scrollbar-background: $background;
+    scrollbar-background-hover: $background;
+    scrollbar-background-active: $background;
+}
+
+/* --- panes ---------------------------------------------------------------- */
+
+.pane {
+    border: round $panel;
+    border-title-color: $foreground-muted;
+    border-title-style: bold;
+    border-subtitle-color: $foreground-muted;
+    background: $background;
+    background-tint: transparent;
+    padding: 0 1;
+
+    &:focus, &:focus-within {
+        border: round $accent;
+        border-title-color: $accent;
+    }
+}
+
+#feeds {
+    width: 32;
+    height: 1fr;
+    max-height: 100%;
+}
+
+#articles {
+    height: 2fr;
+    max-height: 100%;
+}
+
+#reader {
+    height: 3fr;
+    padding: 1 3;
+}
+
+/* Highlighted row: a soft bar, brighter when the list has focus. */
+OptionList > .option-list--option-highlighted {
+    background: $panel 60%;
+}
+OptionList:focus > .option-list--option-highlighted {
+    background: $accent 25%;
+    color: $foreground;
+    text-style: none;
+}
+
+/* --- reader --------------------------------------------------------------- */
+
+/* Cap the text width so long lines stay comfortable to read. */
+#reader > * {
+    max-width: 88;
+}
+
+#reader-title {
+    text-style: bold;
+    color: $accent;
+}
+
+#reader-meta {
+    color: $foreground-muted;
+    margin-bottom: 1;
+    border-bottom: solid $panel;
+}
+
+#reader-body {
+    background: transparent;
+    padding: 0;
+    margin: 0;
+}
+
+/* --- dialogs -------------------------------------------------------------- */
+
+ModalScreen {
+    align: center middle;
+    background: $background 60%;
+}
+
+.dialog {
+    width: 64;
+    height: auto;
+    border: round $accent;
+    background: $surface;
+    padding: 1 2;
+}
+
+.dialog-title {
+    text-style: bold;
+    margin-bottom: 1;
+}
+
+.dialog-hint {
+    color: $foreground-muted;
+    margin-top: 1;
+}

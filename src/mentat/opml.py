@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 from email.utils import format_datetime
 from pathlib import Path
 
-from rss_reader import db
+from mentat import db
 
 
 class OpmlError(Exception):
@@ -45,7 +45,7 @@ def to_opml(feeds: Iterable[db.Feed]) -> str:
     """Build an OPML 2.0 document listing the given feeds."""
     root = ET.Element("opml", version="2.0")
     head = ET.SubElement(root, "head")
-    ET.SubElement(head, "title").text = "rss-reader feeds"
+    ET.SubElement(head, "title").text = "mentat feeds"
     ET.SubElement(head, "dateCreated").text = format_datetime(datetime.now(UTC))
     body = ET.SubElement(root, "body")
     for feed in feeds:

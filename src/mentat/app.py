@@ -1,0 +1,419 @@
+"""The Textual app: screens, widgets and key bindings."""
+
+import sqlite3
+from dataclasses import replace
+from datetime import UTC, datetime
+
+from rich.table import Table
+from rich.text import Text
+from textual import on, work
+from textual.app import App, ComposeResult
+from textual.binding import Binding
+from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.screen import ModalScreen
+from textual.widgets import Footer, Input, Label, Markdown, OptionList, Static
+from textual.widgets.option_list import Option
+
+from mentat import db, fetch, render
+from mentat.render import plural
+
+DEFAULT_THEME = "tokyo-night"
+
+# Where ctrl+arrow goes from each pane. The screen is a grid:
+#   Feeds | Articles
+#         | Reader
+NEIGHBOURS = {
+    ("feeds", "right"): "articles",
+    ("articles", "left"): "feeds",
+    ("articles", "down"): "reader",
+    ("reader", "left"): "feeds",
+    ("reader", "up"): "articles",
+}
+# Where esc goes: one level back up.
+PARENT = {"reader": "articles", "articles": "feeds"}
+
+PLACEHOLDER = "Pick an article and press **enter** to read it."
+
+
+# --- widgets -----------------------------------------------------------------
+
+
+class VimOptionList(OptionList):
+    """An OptionList that also moves with j/k and jumps with g/G."""
+
+    BINDINGS = [
+        Binding("j", "cursor_down", show=False),
+        Binding("k", "cursor_up", show=False),
+        Binding("g", "first", show=False),
+        Binding("G", "last", show=False),
+    ]
+
+
+class ReaderPane(VerticalScroll):
+    """The article pane: scrolls with j/k, g/G and space."""
+
+    BINDINGS = [
+        Binding("j", "scroll_down", show=False),
+        Binding("k", "scroll_up", show=False),
+        Binding("g", "scroll_home", show=False),
+        Binding("G", "scroll_end", show=False),
+        Binding("space", "page_down", show=False),
+    ]
+
+
+class AddFeedScreen(ModalScreen[str | None]):
+    """Asks for a feed address. Returns it, or None when cancelled."""
+
+    BINDINGS = [Binding("escape", "cancel", show=False)]
+
+    def compose(self) -> ComposeResult:
+        with Vertical(classes="dialog"):
+            yield Label("Add a feed", classes="dialog-title")
+            yield Input(placeholder="https://example.com/feed.xml", id="url")
+            yield Label("enter to add · esc to cancel", classes="dialog-hint")
+
+    @on(Input.Submitted)
+    def submit(self, event: Input.Submitted) -> None:
+        self.dismiss(event.value.strip() or None)
+
+    def action_cancel(self) -> None:
+        self.dismiss(None)
+
+
+class ConfirmScreen(ModalScreen[bool]):
+    """A yes/no question. Returns True only for "y"."""
+
+    BINDINGS = [
+        Binding("y", "answer(True)", show=False),
+        Binding("n,escape", "answer(False)", show=False),
+    ]
+
+    def __init__(self, question: str) -> None:
+        super().__init__()
+        self.question = question
+
+    def compose(self) -> ComposeResult:
+        with Vertical(classes="dialog"):
+            yield Label(self.question, classes="dialog-title", markup=False)
+            yield Label("y to delete · n to cancel", classes="dialog-hint")
+
+    def action_answer(self, answer: bool) -> None:
+        self.dismiss(answer)
+
+
+# --- the app -----------------------------------------------------------------
+
+
+class MentatApp(App):
+    CSS_PATH = "app.tcss"
+    TITLE = "mentat"
+
+    BINDINGS = [
+        Binding("r", "refresh_feeds", "Refresh"),
+        Binding("a", "add_feed", "Add"),
+        Binding("d", "delete_feed", "Delete"),
+        Binding("m", "toggle_read", "Read/unread"),
+        Binding("A", "mark_all_read", "All read"),
+        Binding("u", "toggle_unread_only", "Unread only"),
+        Binding("q", "quit", "Quit"),
+        Binding("ctrl+left", "move('left')", show=False),
+        Binding("ctrl+right", "move('right')", show=False),
+        Binding("ctrl+up", "move('up')", show=False),
+        Binding("ctrl+down", "move('down')", show=False),
+        Binding("escape", "back", show=False),
+    ]
+
+    def __init__(self, conn: sqlite3.Connection, interval: int = 15) -> None:
+        super().__init__()
+        self.conn = conn
+        self.interval = interval  # minutes between auto-refreshes (step 7)
+        self.feeds: dict[int, db.Feed] = {}
+        self.feed_id: int | None = None
+        self.open_article_id: int | None = None
+        self.unread_only = False
+
+    def compose(self) -> ComposeResult:
+        with Horizontal():
+            yield VimOptionList(id="feeds", classes="pane")
+            with Vertical():
+                yield VimOptionList(id="articles", classes="pane")
+                with ReaderPane(id="reader", classes="pane"):
+                    yield Static(id="reader-title", markup=False)
+                    yield Static(id="reader-meta", markup=False)
+                    yield Markdown(PLACEHOLDER, id="reader-body")
+        yield Footer()
+
+    def on_mount(self) -> None:
+        self.theme = DEFAULT_THEME
+        self.query_one("#feeds").border_title = "Feeds"
+        self.set_header(None, None)
+        self.reload()
+        self.query_one("#feeds").focus()
+
+    # --- loading data into the panes ------------------------------------------
+
+    def reload(self) -> None:
+        """Re-read feeds and articles from the database, keeping the selection."""
+        feeds = db.list_feeds_with_unread_counts(self.conn)
+        self.feeds = {feed.id: feed for feed in feeds}
+        if self.feed_id not in self.feeds:
+            self.feed_id = feeds[0].id if feeds else None
+
+        feed_list = self.query_one("#feeds", OptionList)
+        feed_list.set_options(Option(self.feed_prompt(f), id=str(f.id)) for f in feeds)
+        if self.feed_id is not None:
+            feed_list.highlighted = feed_list.get_option_index(str(self.feed_id))
+        self.load_articles()
+
+    def load_articles(self) -> None:
+        article_list = self.query_one("#articles", OptionList)
+        previous = article_list.highlighted_option
+        previous_id = previous.id if previous else None
+
+        articles = (
+            db.list_articles(self.conn, self.feed_id, unread_only=self.unread_only)
+            if self.feed_id is not None
+            else []
+        )
+        now = datetime.now(UTC)
+        article_list.set_options(
+            Option(self.article_prompt(a, now), id=str(a.id)) for a in articles
+        )
+        if articles:
+            ids = {str(a.id) for a in articles}
+            article_list.highlighted = (
+                article_list.get_option_index(previous_id) if previous_id in ids else 0
+            )
+        else:
+            article_list.add_option(Option(Text(self.empty_hint(), style="dim"), disabled=True))
+        self.update_titles()
+
+    def refresh_counts(self) -> None:
+        """Redraw the unread counts after something was marked read or unread."""
+        feed_list = self.query_one("#feeds", OptionList)
+        for feed in db.list_feeds_with_unread_counts(self.conn):
+            self.feeds[feed.id] = feed
+            feed_list.replace_option_prompt(str(feed.id), self.feed_prompt(feed))
+        self.update_titles()
+
+    def update_titles(self) -> None:
+        articles = self.query_one("#articles")
+        feed = self.feeds.get(self.feed_id)
+        articles.border_title = feed.display_title if feed else "Articles"
+        subtitle = f"{feed.unread} unread" if feed else ""
+        if self.unread_only:
+            subtitle += " · unread only"
+        articles.border_subtitle = subtitle
+
+    def empty_hint(self) -> str:
+        if not self.feeds:
+            return "No feeds yet. Press a to add one."
+        if self.unread_only:
+            return "No unread articles. Press u to show all."
+        return "No articles yet. Press r to refresh."
+
+    # --- how rows look ---------------------------------------------------------
+
+    def accent(self) -> str:
+        return self.get_css_variables()["accent"]
+
+    def feed_prompt(self, feed: db.Feed) -> Table:
+        row = Table.grid(expand=True, padding=(0, 1, 0, 0))
+        row.add_column(width=1)
+        row.add_column(ratio=1, no_wrap=True, overflow="ellipsis")
+        row.add_column(justify="right")
+        if feed.unread:
+            row.add_row(
+                Text("●", style=self.accent()),
+                Text(feed.display_title, style="bold"),
+                Text(str(feed.unread), style=self.accent()),
+            )
+        else:
+            row.add_row("", Text(feed.display_title, style="dim"), "")
+        return row
+
+    def article_prompt(self, article: db.Article, now: datetime) -> Table:
+        row = Table.grid(expand=True, padding=(0, 1, 0, 0))
+        row.add_column(width=1)
+        row.add_column(width=6, justify="right")
+        row.add_column(ratio=1, no_wrap=True, overflow="ellipsis")
+        age = render.relative_age(article.published, now)
+        title = article.title or "(untitled)"
+        if article.read:
+            row.add_row("", Text(age, style="dim"), Text(title, style="dim"))
+        else:
+            row.add_row(
+                Text("●", style=self.accent()), Text(age), Text(title, style="bold")
+            )
+        return row
+
+    # --- selecting things -------------------------------------------------------
+
+    @on(OptionList.OptionHighlighted, "#feeds")
+    def feed_highlighted(self, event: OptionList.OptionHighlighted) -> None:
+        feed_id = int(event.option.id)
+        if feed_id != self.feed_id:
+            self.feed_id = feed_id
+            self.load_articles()
+
+    @on(OptionList.OptionSelected, "#feeds")
+    def feed_selected(self) -> None:
+        self.query_one("#articles").focus()
+
+    @on(OptionList.OptionSelected, "#articles")
+    async def article_selected(self, event: OptionList.OptionSelected) -> None:
+        await self.open_article(int(event.option.id))
+
+    async def open_article(self, article_id: int) -> None:
+        article = db.get_article(self.conn, article_id)
+        if article is None:
+            return
+        if not article.read:
+            db.mark_read(self.conn, article.id)
+            article = replace(article, read=True)
+            self.redraw_article(article)
+            self.refresh_counts()
+        self.open_article_id = article.id
+        await self.show_article(article)
+
+    def redraw_article(self, article: db.Article) -> None:
+        self.query_one("#articles", OptionList).replace_option_prompt(
+            str(article.id), self.article_prompt(article, datetime.now(UTC))
+        )
+
+    async def show_article(self, article: db.Article) -> None:
+        body = render.html_to_markdown(article.content)
+        feed = self.feeds.get(article.feed_id)
+        meta = [
+            feed.display_title if feed else "",
+            render.full_date(article.published),
+            f"{render.reading_minutes(body)} min read" if body else "",
+        ]
+        if article.link:
+            body += f"\n\n---\n\n[Read it on the website]({article.link})"
+
+        self.set_header(article.title or "(untitled)", " · ".join(m for m in meta if m))
+        await self.query_one("#reader-body", Markdown).update(body or "*This article has no text.*")
+        self.query_one("#reader").scroll_home(animate=False)
+
+    async def clear_reader(self) -> None:
+        self.open_article_id = None
+        self.set_header(None, None)
+        await self.query_one("#reader-body", Markdown).update(PLACEHOLDER)
+
+    def set_header(self, title: str | None, meta: str | None) -> None:
+        """Fill the reader's title and meta lines, or hide them when there's no article."""
+        for widget_id, text in (("#reader-title", title), ("#reader-meta", meta)):
+            widget = self.query_one(widget_id, Static)
+            widget.update(text or "")
+            widget.display = text is not None
+
+    # --- moving between panes ----------------------------------------------------
+
+    def current_pane(self) -> str | None:
+        if self.focused is None:
+            return None
+        for node in self.focused.ancestors_with_self:
+            if node.id in ("feeds", "articles", "reader"):
+                return node.id
+        return None
+
+    def action_move(self, direction: str) -> None:
+        if target := NEIGHBOURS.get((self.current_pane(), direction)):
+            self.query_one(f"#{target}").focus()
+
+    def action_back(self) -> None:
+        if target := PARENT.get(self.current_pane()):
+            self.query_one(f"#{target}").focus()
+
+    # --- actions on articles -----------------------------------------------------
+
+    def action_toggle_read(self) -> None:
+        option = self.query_one("#articles", OptionList).highlighted_option
+        if option is None or option.id is None:
+            return
+        article = db.get_article(self.conn, int(option.id))
+        db.mark_read(self.conn, article.id, read=not article.read)
+        self.redraw_article(replace(article, read=not article.read))
+        self.refresh_counts()
+
+    def action_mark_all_read(self) -> None:
+        if self.feed_id is None:
+            return
+        changed = db.mark_all_read(self.conn, self.feed_id)
+        self.load_articles()
+        self.refresh_counts()
+        if changed:
+            self.notify(f"Marked {changed} {plural(changed, 'article')} read")
+
+    def action_toggle_unread_only(self) -> None:
+        self.unread_only = not self.unread_only
+        self.load_articles()
+
+    # --- actions on feeds --------------------------------------------------------
+
+    def action_add_feed(self) -> None:
+        def added(url: str | None) -> None:
+            if url:
+                self.add_feed(url)
+
+        self.push_screen(AddFeedScreen(), added)
+
+    @work(group="add")
+    async def add_feed(self, url: str) -> None:
+        url = fetch.normalize_url(url)
+        for feed in self.feeds.values():
+            if feed.url == url:
+                self.notify(f"Already subscribed to {feed.display_title}")
+                return
+        self.notify(f"Adding {url}…", timeout=3)
+        result = await fetch.add_and_fetch(self.conn, url)
+        if result.error:
+            self.notify(
+                f"Could not add {url}: {result.error}", severity="error", markup=False
+            )
+            return
+        self.feed_id = result.feed_id
+        self.reload()
+        feed = self.feeds[result.feed_id]
+        self.notify(
+            f"Added {feed.display_title} ({result.new} {plural(result.new, 'article')})",
+            markup=False,
+        )
+
+    def action_delete_feed(self) -> None:
+        feed = self.feeds.get(self.feed_id)
+        if feed is None:
+            return
+
+        async def answered(confirmed: bool | None) -> None:
+            if not confirmed:
+                return
+            open_article = db.get_article(self.conn, self.open_article_id or 0)
+            db.remove_feed(self.conn, feed.id)
+            if open_article and open_article.feed_id == feed.id:
+                await self.clear_reader()
+            self.reload()
+            self.notify(f"Deleted {feed.display_title}", markup=False)
+
+        self.push_screen(ConfirmScreen(f"Delete “{feed.display_title}”?"), answered)
+
+    def action_refresh_feeds(self) -> None:
+        self.refresh_feeds()
+
+    @work(exclusive=True, group="refresh")
+    async def refresh_feeds(self) -> None:
+        if not self.feeds:
+            self.notify("No feeds yet. Press a to add one.")
+            return
+        self.notify("Refreshing…", timeout=2)
+        results = await fetch.refresh_all(self.conn)
+        self.reload()
+
+        new = sum(r.new for r in results)
+        failed = [r for r in results if r.error]
+        message = f"{new} new {plural(new, 'article')}"
+        if failed:
+            names = ", ".join(self.feeds[r.feed_id].display_title for r in failed)
+            message += f"\n{len(failed)} failed: {names}"
+        self.notify(message, severity="warning" if failed else "information", markup=False)

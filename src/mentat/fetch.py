@@ -10,11 +10,11 @@ from datetime import UTC, datetime
 import feedparser
 import httpx
 
-from rss_reader import db
+from mentat import db
 
 TIMEOUT = 20.0  # seconds per feed
 MAX_PARALLEL = 10  # downloads at the same time, to be polite to servers
-USER_AGENT = "rss-reader/0.1"
+USER_AGENT = "mentat/0.1"
 
 
 @dataclass
@@ -139,6 +139,31 @@ async def refresh_feeds(
         return result
 
     return await asyncio.gather(*(one(feed) for feed in feeds))
+
+
+def normalize_url(url: str) -> str:
+    """Add https:// when the user leaves it out (`mentat add jvns.ca/atom.xml`)."""
+    url = url.strip()
+    return url if "://" in url else f"https://{url}"
+
+
+async def add_and_fetch(
+    conn: sqlite3.Connection,
+    url: str,
+    title: str | None = None,
+    client: httpx.AsyncClient | None = None,
+) -> FeedResult:
+    """Subscribe to a new feed and fetch it right away.
+
+    If the first fetch fails, the feed is removed again: it's most likely a typo
+    or a normal web page, and keeping it would leave a feed that never works.
+    The returned result carries the error in that case.
+    """
+    feed_id = db.add_feed(conn, url, title)
+    (result,) = await refresh_feeds(conn, [db.get_feed(conn, feed_id)], client)
+    if result.error:
+        db.remove_feed(conn, feed_id)
+    return result
 
 
 async def refresh_all(
