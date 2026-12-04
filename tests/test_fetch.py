@@ -134,3 +134,21 @@ async def test_success_clears_old_error(conn):
 
 async def test_refresh_with_no_feeds(conn):
     assert await fetch.refresh_all(conn, fake_client({})) == []
+
+
+async def test_parsing_runs_off_the_main_thread(conn, monkeypatch):
+    """Big feeds take seconds to parse; doing it on the main thread froze the app."""
+    import threading
+
+    threads = []
+    real_parse = fetch.parse_feed
+
+    def spy(data):
+        threads.append(threading.current_thread())
+        return real_parse(data)
+
+    monkeypatch.setattr(fetch, "parse_feed", spy)
+    db.add_feed(conn, "https://rss.example.com/feed")
+    await fetch.refresh_all(conn, fake_client({"https://rss.example.com/feed": RSS}))
+
+    assert threads and threads[0] is not threading.main_thread()
