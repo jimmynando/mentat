@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:content="http://purl.org/rss/1.0/modules/content/">
+  <channel>
+    <title>Sample RSS</title>
+    <link>https://rss.example.com/</link>
+    <description>A sample RSS 2.0 feed for tests.</description>
+    <item>
+      <title>Full article</title>
+      <link>https://rss.example.com/full</link>
+      <guid isPermaLink="false">rss-1</guid>
+      <pubDate>Wed, 02 Dec 2026 10:00:00 -0300</pubDate>
+      <description>Short summary.</description>
+      <content:encoded><![CDATA[<p>The <strong>full</strong> body.</p>]]></content:encoded>
+    </item>
+    <item>
+      <title>No guid, summary only</title>
+      <link>https://rss.example.com/no-guid</link>
+      <pubDate>Tue, 01 Dec 2026 08:30:00 GMT</pubDate>
+      <description><![CDATA[<p>Only a summary.</p>]]></description>
+    </item>
+    <item>
+      <title>No date, no link</title>
+      <description>Nothing but a title and text.</description>
+    </item>
+  </channel>
+</rss>
