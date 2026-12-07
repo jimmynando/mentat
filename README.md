@@ -8,6 +8,7 @@ A good-looking terminal RSS reader, built with Python and [Textual](https://text
 - Read/unread tracking stored locally, so it works offline
 - Refreshes on start and every 15 minutes while open
 - Subscribe with a site's address: mentat finds its feed for you
+- Search a built-in catalog of ~800 popular feeds by topic with `mentat search`
 - OPML import and export, to move your feed list from or to another reader
 - 20+ colour themes; your choice is remembered
 
@@ -37,6 +38,8 @@ mentat --interval 30        # … refreshing every 30 minutes instead of 15
 
 mentat add jvns.ca          # subscribe to a site's feed (https:// is optional)
 mentat add jvns.ca/atom.xml # … or give the feed address yourself
+mentat search python        # find feeds about a topic in the built-in catalog
+mentat search news --all    # … every match, not just the best 20
 mentat import feeds.opml    # subscribe to every feed in an OPML file
 mentat export feeds.opml    # save your feed list as OPML
 mentat list                 # feeds, unread counts and errors
@@ -45,6 +48,8 @@ mentat --version
 ```
 
 Given a normal web page, `mentat add` (and `a` in the reader) looks for the feed the page announces in a `<link rel="alternate">` tag, the same tag browsers use, and subscribes to that. It refuses an address with no working feed, so typos don't end up in your list.
+
+`mentat search` looks through the catalog that ships with mentat, so it works offline and nothing you type leaves your machine. It prints each match with its address, ready for `mentat add`. Every word you give has to match, in the feed's name, category, description or site address.
 
 ## Keys
 
@@ -121,5 +126,5 @@ Ideas for later:
 - **Search for feeds by topic**: press `/` in the reader (or run `mentat search python`), type a topic, and subscribe to a result with `enter`. With an empty search, browse by category.
   - Results come first from a built-in catalog of ~800 popular feeds from [awesome-rss-feeds](https://github.com/plenaryapp/awesome-rss-feeds) (public domain). It is instant, works offline and is private.
   - Then from an online search (Feedly's public search), for niche topics the catalog lacks. This sends your search words to Feedly, so there will be a setting to turn it off.
-  - Planned in four steps: the catalog (done), `mentat search`, the search screen, then online results.
+  - Planned in four steps: the catalog (done), `mentat search` (done), the search screen, then online results.
 - **Open in browser**: an `o` key that opens the current article in your web browser.

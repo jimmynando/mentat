@@ -10,11 +10,13 @@ from rich.console import Console
 from rich.markup import escape
 from rich.table import Table
 
-from mentat import db, fetch, opml
+from mentat import catalog, db, fetch, opml
 from mentat.render import plural
 
 out = Console(highlight=False)
 err = Console(stderr=True, highlight=False)
+
+SEARCH_LIMIT = 20  # matches `mentat search` shows unless asked for all of them
 
 
 def positive_int(text: str) -> int:
@@ -44,6 +46,12 @@ def build_parser() -> argparse.ArgumentParser:
     add = commands.add_parser("add", help="add a feed and fetch it")
     add.add_argument("url", help="the feed's address, e.g. https://jvns.ca/atom.xml")
     add.add_argument("--title", help="your own name for the feed")
+
+    search = commands.add_parser("search", help="find feeds about a topic in the catalog")
+    search.add_argument("topic", nargs="+", help="one or more words, e.g. python")
+    search.add_argument(
+        "--all", action="store_true", help=f"show every match, not just the best {SEARCH_LIMIT}"
+    )
 
     import_ = commands.add_parser("import", help="add the feeds listed in an OPML file")
     import_.add_argument("file", type=Path)
@@ -101,6 +109,41 @@ def cmd_add(conn: sqlite3.Connection, args: argparse.Namespace) -> int:
         f"[green]✓[/] Added [bold]{escape(feed.display_title)}[/] "
         f"({result.new} {plural(result.new, 'article')})"
     )
+    return 0
+
+
+def cmd_search(conn: sqlite3.Connection, args: argparse.Namespace) -> int:
+    topic = " ".join(args.topic)
+    found = catalog.search(topic)
+    if not found:
+        out.print(f"No feeds in the catalog match [bold]{escape(topic)}[/].")
+        out.print("  Know the site? Subscribe with [bold]mentat add ADDRESS[/].")
+        return 0
+
+    shown = found if args.all else found[:SEARCH_LIMIT]
+    subscribed = {feed.url for feed in db.list_feeds_with_unread_counts(conn)}
+
+    # Two lines per feed rather than a table: a table has to break long
+    # addresses into pieces, and they are here to be copied into `mentat add`.
+    for feed in shown:
+        mark = "[green]✓[/]" if feed.url in subscribed else " "
+        out.print(
+            f"{mark} [bold]{escape(feed.title)}[/] [dim]· {escape(feed.category)}[/]",
+            no_wrap=True,
+            overflow="ellipsis",
+        )
+        out.print(f"    {escape(feed.url)}", soft_wrap=True)  # never cut or wrapped
+
+    if len(shown) < len(found):
+        out.print(
+            f"\nShowing the best {len(shown)} of {len(found)} feeds. "
+            "Add a word to narrow them down, or see them all with [bold]--all[/]."
+        )
+    else:
+        out.print(f"\n{len(found)} {plural(len(found), 'feed')} found.")
+    if any(feed.url in subscribed for feed in shown):
+        out.print("[green]✓[/] marks feeds you already have.")
+    out.print("Subscribe to one with [bold]mentat add ADDRESS[/].")
     return 0
 
 
@@ -186,6 +229,7 @@ def cmd_refresh(conn: sqlite3.Connection, args: argparse.Namespace) -> int:
 
 COMMANDS = {
     "add": cmd_add,
+    "search": cmd_search,
     "import": cmd_import,
     "export": cmd_export,
     "list": cmd_list,
