@@ -1,6 +1,6 @@
 # Plan: search for feeds by topic
 
-Planned on 2026-12-04. Step 1 (the catalog) is done; steps 2 to 4 remain. The short version is in the [README roadmap](../README.md#roadmap).
+Planned on 2026-12-04. Steps 1 (the catalog) and 2 (`mentat search`) are done; steps 3 and 4 remain. The short version is in the [README roadmap](../README.md#roadmap).
 
 **The idea:** press `/` in the reader (or `mentat search python` in the terminal), type a topic, see matching feeds, and press `enter` on one to subscribe.
 
@@ -43,7 +43,7 @@ There is no official "Google for RSS", so mentat needs a source of feeds. Two we
 One branch and PR each.
 
 1. **Catalog:** add the curated list as a data file in the package, plus `catalog.py` to load and search it. Tests. **Done:** 837 feeds in 41 topics and 25 countries. It is broad rather than deep: `security` finds 22 feeds and `news` 293, but `python` finds 1 and `rust` and `linux` none, so online search (step 4) matters for niche topics.
-2. **`mentat search <topic>`:** prints a table of matches with their addresses (`mentat add` then subscribes). The easiest place to check that results are useful.
+2. **`mentat search <topic>`:** prints a table of matches with their addresses (`mentat add` then subscribes). The easiest place to check that results are useful. **Done:** shows the best 20 matches (`--all` for the rest) and marks feeds you already have. It prints two lines per feed instead of a table, because a table breaks long addresses into pieces that can't be copied.
 3. **Search screen in the reader:** the `/` dialog above, catalog only.
 4. **Online search:** Feedly results in both the CLI and the screen, with a clear error when offline, and a setting to turn it off for anyone who doesn't want searches leaving their machine.
 

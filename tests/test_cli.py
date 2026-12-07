@@ -3,7 +3,8 @@ import io
 import pytest
 from rich.console import Console
 
-from mentat import cli, db, fetch
+from mentat import catalog, cli, db, fetch
+from mentat.catalog import CatalogFeed
 from tests.fakes import ATOM, FIXTURES, RSS, fake_client
 
 RSS_URL = "https://rss.example.com/feed"
@@ -91,6 +92,78 @@ def test_add_finds_the_feed_of_a_web_page(run, network, tmp_path):
     assert f"Found a feed at {RSS_URL}" in out
     assert "Added Sample RSS (3 articles)" in out
     assert [f.url for f in feeds(tmp_path)] == [RSS_URL]
+
+
+# --- search ------------------------------------------------------------------
+
+
+@pytest.fixture
+def small_catalog(monkeypatch):
+    """Replace the built-in catalog with a few known feeds; add more to the list."""
+    feeds = [
+        CatalogFeed("Real Python", "https://realpython.example/feed", "", "Programming", "topic"),
+        CatalogFeed("Sample RSS", RSS_URL, "Python news", "Tech", "topic"),
+        CatalogFeed("Daily Bugle", "https://bugle.example/rss", "", "News", "topic"),
+    ]
+    monkeypatch.setattr(catalog, "load", lambda: feeds)
+    return feeds
+
+
+def test_search_lists_matches_with_their_addresses(run, small_catalog):
+    code, out, _ = run("search", "python")
+    assert code == 0
+    lines = [line.strip() for line in out.splitlines()]
+    assert lines[:4] == [
+        "Real Python · Programming",
+        "https://realpython.example/feed",
+        "Sample RSS · Tech",
+        RSS_URL,
+    ]
+    assert "2 feeds found" in out
+    assert "mentat add ADDRESS" in out
+
+
+def test_search_takes_several_words_without_quotes(run, small_catalog):
+    code, out, _ = run("search", "python", "real")
+    assert code == 0
+    assert "Real Python" in out and "Sample RSS" not in out
+    assert "1 feed found" in out
+
+
+def test_search_without_matches(run, small_catalog):
+    code, out, _ = run("search", "knitting")
+    assert code == 0
+    assert "No feeds in the catalog match knitting" in out
+
+
+def test_search_marks_feeds_you_already_have(run, small_catalog):
+    run("add", RSS_URL)
+    _, out, _ = run("search", "python")
+    assert "✓ Sample RSS · Tech" in out
+    assert "✓ Real Python" not in out
+    assert "✓ marks feeds you already have" in out
+
+
+def test_search_shows_the_best_twenty_unless_asked_for_all(run, small_catalog):
+    small_catalog += [
+        CatalogFeed(f"Chess {n:02}", f"https://chess{n}.example/feed", "", "Chess", "topic")
+        for n in range(25)
+    ]
+    _, out, _ = run("search", "chess")
+    assert "Chess 19" in out and "Chess 20" not in out
+    assert "Showing the best 20 of 25 feeds" in out
+
+    _, out, _ = run("search", "chess", "--all")
+    assert "Chess 24" in out
+    assert "25 feeds found" in out
+
+
+def test_search_prints_names_and_addresses_as_they_are(run, small_catalog):
+    long_url = "https://long.example/" + "a" * 300 + "/feed[1]"
+    small_catalog.append(CatalogFeed("Odd [name]", long_url, "", "Tech", "topic"))
+    _, out, _ = run("search", "odd")
+    assert "Odd [name] · Tech" in out  # brackets aren't swallowed as Rich markup
+    assert long_url in out  # in one piece, so it can be copied
 
 
 # --- import / export ---------------------------------------------------------
