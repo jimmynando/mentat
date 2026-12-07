@@ -50,6 +50,41 @@ def test_search_uses_the_catalog_by_default():
     assert "Brazil" in {f.category for f in catalog.search("brazil")}
 
 
+def test_every_feed_is_in_one_category():
+    listed = catalog.categories()
+    assert sum(count for _, _, count in listed) == len(catalog.load())
+    assert len({name for name, _, _ in listed}) == len(listed)
+
+
+# --- browsing -----------------------------------------------------------------
+
+
+@pytest.fixture
+def small_catalog(monkeypatch):
+    feeds = [
+        feed("Zebra Times", "News"),
+        feed("R7", "Brazil", kind="country"),
+        feed("apple blog", "Tech"),
+        feed("Bugle", "News"),
+        feed("ABC", "Australia", kind="country"),
+    ]
+    monkeypatch.setattr(catalog, "load", lambda: feeds)
+
+
+def test_categories_lists_topics_then_countries(small_catalog):
+    assert catalog.categories() == [
+        ("News", "topic", 2),
+        ("Tech", "topic", 1),
+        ("Australia", "country", 1),
+        ("Brazil", "country", 1),
+    ]
+
+
+def test_in_category_sorts_by_name(small_catalog):
+    assert titles(catalog.in_category("News")) == ["Bugle", "Zebra Times"]
+    assert catalog.in_category("Knitting") == []
+
+
 # --- search -------------------------------------------------------------------
 
 

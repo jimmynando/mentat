@@ -1,6 +1,7 @@
 """The Textual app: screens, widgets and key bindings."""
 
 import sqlite3
+import textwrap
 from dataclasses import replace
 from datetime import UTC, datetime
 
@@ -15,7 +16,7 @@ from textual.screen import ModalScreen
 from textual.widgets import Footer, Input, Label, Markdown, OptionList, Static
 from textual.widgets.option_list import Option
 
-from mentat import config, db, fetch, render
+from mentat import catalog, config, db, fetch, render
 from mentat.render import plural
 
 DEFAULT_THEME = "tokyo-night"
@@ -35,6 +36,7 @@ PARENT = {"reader": "articles", "articles": "feeds"}
 
 PLACEHOLDER = "Pick an article and press **enter** to read it."
 SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
+SEARCH_ROWS = 50  # most feeds the search screen lists at once
 
 
 # --- widgets -----------------------------------------------------------------
@@ -82,6 +84,172 @@ class AddFeedScreen(ModalScreen[str | None]):
         self.dismiss(None)
 
 
+class SearchScreen(ModalScreen[str | None]):
+    """Find a feed in the built-in catalog, by topic or by browsing categories.
+
+    Returns the address of the chosen feed, or None when closed.
+
+    The cursor stays in the text box the whole time, like in the command
+    palette: typing searches, and the arrow keys move through the list below.
+    """
+
+    BINDINGS = [
+        Binding("escape", "back", show=False),
+        Binding("tab", "browse", show=False),
+        Binding("down", "list('cursor_down')", show=False),
+        Binding("up", "list('cursor_up')", show=False),
+        Binding("pagedown", "list('page_down')", show=False),
+        Binding("pageup", "list('page_up')", show=False),
+    ]
+
+    def __init__(self, subscribed: set[str]) -> None:
+        super().__init__()
+        self.subscribed = subscribed  # addresses of the feeds you already have
+        self.category: str | None = None  # the category being browsed, if any
+        self.shown: dict[str, catalog.CatalogFeed] = {}  # the listed feeds, by address
+
+    def compose(self) -> ComposeResult:
+        with Vertical(classes="dialog", id="search"):
+            yield Label("Find feeds", classes="dialog-title", id="search-title", markup=False)
+            yield Input(placeholder="a topic, e.g. security", id="topic")
+            yield OptionList(id="results")
+            yield Static(id="search-address", markup=False)
+            yield Static(id="search-about", markup=False)
+            yield Label(classes="dialog-hint", id="search-hint", markup=False)
+
+    def on_mount(self) -> None:
+        self.query_one("#results").can_focus = False  # keep the cursor in the text box
+        self.show_rows()
+
+    # --- filling the list ------------------------------------------------------
+
+    def show_rows(self) -> None:
+        """Fill the list with search results, a category's feeds, or the categories."""
+        topic = self.query_one("#topic", Input).value.strip()
+        title = "Find feeds"
+        if topic:
+            found = catalog.search(topic)
+            options = self.feed_options(found, topic)
+            hint = "tab browse categories · esc close"
+            if found:
+                hint = f"enter subscribe · {hint}"
+                title += f" · {len(found)} {plural(len(found), 'feed')}"
+            if len(found) > SEARCH_ROWS:
+                title += f", showing the best {SEARCH_ROWS}"
+        elif self.category:
+            options = self.feed_options(catalog.in_category(self.category))
+            title += f" · {self.category}"
+            hint = "enter subscribe · esc back to categories"
+        else:
+            options = self.category_options()
+            hint = "type a topic, or pick a category · enter open · esc close"
+
+        self.query_one("#search-title", Label).update(title)
+        self.query_one("#search-hint", Label).update(hint)
+        self.show_details(None)
+        results = self.query_one("#results", OptionList)
+        results.set_options(options)
+        # Headings and notes are disabled rows: start on the first real one.
+        results.highlighted = next(
+            (index for index, option in enumerate(options) if not option.disabled), None
+        )
+
+    def feed_options(self, feeds: list[catalog.CatalogFeed], topic: str = "") -> list[Option]:
+        """Rows for search results (`topic` given) or for one category's feeds."""
+        self.shown = {feed.url: feed for feed in feeds[:SEARCH_ROWS]}
+        if not feeds:
+            return [self.note(f"No feeds in the catalog match “{topic}”.")]
+        return [
+            Option(
+                self.row(
+                    "✓" if feed.url in self.subscribed else "",
+                    Text(feed.title, style="dim" if feed.url in self.subscribed else ""),
+                    feed.category if topic else "",  # inside a category it's in the title
+                ),
+                id=feed.url,
+            )
+            for feed in self.shown.values()
+        ]
+
+    def category_options(self) -> list[Option]:
+        self.shown = {}
+        options = []
+        heading = None
+        for name, kind, count in catalog.categories():
+            if kind != heading:
+                heading = kind
+                options.append(self.note("Topics" if kind == "topic" else "Countries"))
+            options.append(Option(self.row("", Text(name), str(count)), id=name))
+        return options
+
+    def row(self, marker: str, name: Text, aside: str) -> Table:
+        """One line of the list: a marker, a name, and dim text at the right edge."""
+        row = Table.grid(expand=True, padding=(0, 1, 0, 0))
+        row.add_column(width=1)
+        row.add_column(ratio=1, no_wrap=True, overflow="ellipsis")
+        row.add_column(justify="right", no_wrap=True)
+        row.add_row(Text(marker, style=self.app.color("success")), name, Text(aside, style="dim"))
+        return row
+
+    def note(self, text: str) -> Option:
+        """A line that can't be picked: a heading, or a message."""
+        return Option(Text(text, style="dim"), disabled=True)
+
+    def show_details(self, feed: catalog.CatalogFeed | None) -> None:
+        """Below the list: the highlighted feed's address and what it is about."""
+        about = textwrap.shorten(feed.description, 130, placeholder="…") if feed else ""
+        self.query_one("#search-address", Static).update(feed.url if feed else "")
+        self.query_one("#search-about", Static).update(about)
+
+    # --- keys ------------------------------------------------------------------
+
+    @on(Input.Changed)
+    def typed(self) -> None:
+        self.category = None  # typing always searches the whole catalog
+        self.show_rows()
+
+    @on(Input.Submitted)
+    def entered(self) -> None:
+        self.query_one("#results", OptionList).action_select()
+
+    @on(OptionList.OptionHighlighted)
+    def highlighted(self, event: OptionList.OptionHighlighted) -> None:
+        self.show_details(self.shown.get(event.option.id))
+
+    @on(OptionList.OptionSelected)
+    def chosen(self, event: OptionList.OptionSelected) -> None:
+        if event.option.id in self.shown:
+            self.dismiss(event.option.id)  # a feed: hand back its address
+        else:
+            self.category = event.option.id
+            self.show_rows()
+
+    def action_list(self, move: str) -> None:
+        """Pass a movement key on to the list."""
+        results = self.query_one("#results", OptionList)
+        getattr(results, f"action_{move}")()
+        if results.highlighted is None:
+            # A page that ends on a heading or note leaves nothing highlighted:
+            # stop on the nearest row that can be picked instead.
+            results.action_last() if move.endswith("down") else results.action_first()
+
+    def action_browse(self) -> None:
+        """Back to the list of categories, from wherever you are."""
+        self.category = None
+        self.query_one("#topic", Input).value = ""
+        self.show_rows()
+
+    def action_back(self) -> None:
+        if self.category is None:
+            self.dismiss(None)
+            return
+        # Out of a category: back to the list, on the category you came from.
+        came_from, self.category = self.category, None
+        self.show_rows()
+        results = self.query_one("#results", OptionList)
+        results.highlighted = results.get_option_index(came_from)
+
+
 class ConfirmScreen(ModalScreen[bool]):
     """A yes/no question. Returns True only for "y"."""
 
@@ -113,6 +281,7 @@ class MentatApp(App):
     BINDINGS = [
         Binding("r", "refresh_feeds", "Refresh"),
         Binding("a", "add_feed", "Add"),
+        Binding("slash", "search_feeds", "Find"),
         Binding("d", "delete_feed", "Delete"),
         Binding("m", "toggle_read", "Read/unread"),
         Binding("A", "mark_all_read", "All read"),
@@ -236,7 +405,7 @@ class MentatApp(App):
 
     def empty_hint(self) -> str:
         if not self.feeds:
-            return "No feeds yet. Press a to add one."
+            return "No feeds yet. Press a to add one, or / to find some."
         if self.unread_only:
             return "No unread articles. Press u to show all."
         return "No articles yet. Press r to refresh."
@@ -393,6 +562,13 @@ class MentatApp(App):
                 self.add_feed(url)
 
         self.push_screen(AddFeedScreen(), added)
+
+    def action_search_feeds(self) -> None:
+        def chosen(url: str | None) -> None:
+            if url:
+                self.add_feed(url)
+
+        self.push_screen(SearchScreen({feed.url for feed in self.feeds.values()}), chosen)
 
     @work(group="add")
     async def add_feed(self, url: str) -> None:
