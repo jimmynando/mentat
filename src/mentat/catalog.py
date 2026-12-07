@@ -30,6 +30,28 @@ def load() -> tuple[CatalogFeed, ...]:
     return tuple(CatalogFeed(**item) for item in json.loads(text))
 
 
+# --- browsing ----------------------------------------------------------------
+
+
+def categories() -> list[tuple[str, str, int]]:
+    """Every category as (name, kind, number of feeds).
+
+    Topics come first, then countries, each group in alphabetical order.
+    """
+    counts: dict[tuple[str, str], int] = {}
+    for feed in load():
+        key = (feed.kind, feed.category)
+        counts[key] = counts.get(key, 0) + 1
+    ordered = sorted(counts, key=lambda key: (key[0] != "topic", key[1].casefold()))
+    return [(name, kind, counts[kind, name]) for kind, name in ordered]
+
+
+def in_category(name: str) -> list[CatalogFeed]:
+    """The feeds filed under a category, in alphabetical order."""
+    feeds = [feed for feed in load() if feed.category == name]
+    return sorted(feeds, key=lambda feed: feed.title.casefold())
+
+
 # --- search ------------------------------------------------------------------
 
 

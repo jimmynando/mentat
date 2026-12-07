@@ -8,7 +8,7 @@ A good-looking terminal RSS reader, built with Python and [Textual](https://text
 - Read/unread tracking stored locally, so it works offline
 - Refreshes on start and every 15 minutes while open
 - Subscribe with a site's address: mentat finds its feed for you
-- Search a built-in catalog of ~800 popular feeds by topic with `mentat search`
+- Find feeds in a built-in catalog of ~800 popular ones: press `/` in the reader, or run `mentat search`
 - OPML import and export, to move your feed list from or to another reader
 - 20+ colour themes; your choice is remembered
 
@@ -73,6 +73,7 @@ Moving the highlight doesn't mark anything read: only opening an article does.
 |---|---|
 | `r` | refresh all feeds |
 | `a` | add a feed |
+| `/` | find feeds in the catalog (see below) |
 | `d` | delete the highlighted feed (asks first) |
 | `m` | toggle read / unread |
 | `A` | mark the whole feed read |
@@ -81,6 +82,19 @@ Moving the highlight doesn't mark anything read: only opening an article does.
 | `q` | quit |
 
 A red `!` next to a feed means its last refresh failed; the reason is shown at the bottom of the article list.
+
+**Finding feeds (`/`)**
+
+The cursor stays in the text box, so you just type: matches from the catalog appear as you go. With the box empty you get the catalog's categories to browse instead.
+
+| Key | Does |
+|---|---|
+| `↓` / `↑`, `pgdn` / `pgup` | move through the list |
+| `enter` | on a feed: subscribe to it; on a category: open it |
+| `tab` | clear the box and go back to the categories |
+| `esc` | leave a category, or close |
+
+A `✓` marks feeds you already have; `enter` on one jumps to it. The highlighted feed's address and description are shown under the list.
 
 ## Where your data lives
 
@@ -94,7 +108,7 @@ A red `!` next to a feed means its last refresh failed; the reason is shown at t
 ## Development
 
 ```bash
-uv run pytest               # all tests; offline and fast (~10 s)
+uv run pytest               # all tests; offline and fast (~25 s)
 ```
 
 Tests never touch your real database, settings or the internet: `tests/conftest.py` points them at temporary files and a fake network.
@@ -126,5 +140,5 @@ Ideas for later:
 - **Search for feeds by topic**: press `/` in the reader (or run `mentat search python`), type a topic, and subscribe to a result with `enter`. With an empty search, browse by category.
   - Results come first from a built-in catalog of ~800 popular feeds from [awesome-rss-feeds](https://github.com/plenaryapp/awesome-rss-feeds) (public domain). It is instant, works offline and is private.
   - Then from an online search (Feedly's public search), for niche topics the catalog lacks. This sends your search words to Feedly, so there will be a setting to turn it off.
-  - Planned in four steps: the catalog (done), `mentat search` (done), the search screen, then online results.
+  - Planned in four steps: the catalog (done), `mentat search` (done), the search screen (done), then online results.
 - **Open in browser**: an `o` key that opens the current article in your web browser.

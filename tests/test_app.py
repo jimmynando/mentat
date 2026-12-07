@@ -6,8 +6,9 @@ import httpx
 import pytest
 from textual.content import Content
 
-from mentat import config, db, fetch
-from mentat.app import DEFAULT_THEME, MentatApp
+from mentat import catalog, config, db, fetch
+from mentat.app import DEFAULT_THEME, MentatApp, SearchScreen
+from mentat.catalog import CatalogFeed
 from tests.fakes import ATOM, RSS, fake_client
 
 SIZE = (120, 36)
@@ -229,6 +230,195 @@ async def test_empty_database_shows_hint(tmp_path):
         await pilot.press("enter", "m", "A", "d", "u")  # nothing to act on: no crash
         assert app.is_running
     conn.close()
+
+
+# --- finding feeds -----------------------------------------------------------
+
+NEW_URL = "https://new.example.com/feed"
+RSS_URL = "https://rss.example.com/feed"  # already subscribed in `conn`
+
+
+@pytest.fixture
+def small_catalog(monkeypatch):
+    """Replace the built-in catalog with a few known feeds; add more to the list."""
+    feeds = [
+        CatalogFeed("Real Python", NEW_URL, "Python tutorials", "Programming", "topic"),
+        CatalogFeed("Sample RSS", RSS_URL, "Python news", "Tech", "topic"),
+        CatalogFeed("Daily Bugle", "https://bugle.example/rss", "", "News", "topic"),
+        CatalogFeed("R7", "https://r7.example/feed", "", "Brazil", "country"),
+    ]
+    monkeypatch.setattr(catalog, "load", lambda: feeds)
+    return feeds
+
+
+def rows(app):
+    """The ids of the rows that can be picked in the search screen's list."""
+    return [o.id for o in app.screen.query_one("#results").options if not o.disabled]
+
+
+def highlighted(app):
+    option = app.screen.query_one("#results").highlighted_option
+    return option.id if option else None
+
+
+def text_of(app, selector):
+    return str(app.screen.query_one(selector).content)
+
+
+async def test_slash_opens_search_on_the_categories(conn, small_catalog):
+    app = make_app(conn)
+    async with app.run_test(size=SIZE) as pilot:
+        await pilot.press("slash")
+        assert isinstance(app.screen, SearchScreen)
+        assert app.focused.id == "topic"
+        assert rows(app) == ["News", "Programming", "Tech", "Brazil"]  # topics, then countries
+        assert highlighted(app) == "News"
+
+
+async def test_search_lists_matches_as_you_type(conn, small_catalog):
+    app = make_app(conn)
+    async with app.run_test(size=SIZE) as pilot:
+        await pilot.press("slash", *"pyth")
+        await pilot.pause()
+        assert rows(app) == [NEW_URL, RSS_URL]
+        assert text_of(app, "#search-title") == "Find feeds · 2 feeds"
+        # Below the list: the highlighted feed's address and description.
+        assert text_of(app, "#search-address") == NEW_URL
+        assert text_of(app, "#search-about") == "Python tutorials"
+
+        await pilot.press("down")
+        await pilot.pause()
+        assert text_of(app, "#search-address") == RSS_URL
+
+
+async def test_search_marks_feeds_you_already_have(conn, small_catalog):
+    app = make_app(conn)
+    async with app.run_test(size=SIZE) as pilot:
+        await pilot.press("slash", *"python")
+        await pilot.pause()
+        markers = {
+            option.id: str(option.prompt.columns[0]._cells[0])
+            for option in app.screen.query_one("#results").options
+        }
+        assert markers == {NEW_URL: "", RSS_URL: "✓"}
+
+
+async def test_search_enter_subscribes(conn, small_catalog, monkeypatch):
+    monkeypatch.setattr(fetch, "make_client", lambda: fake_client({NEW_URL: RSS}))
+    app = make_app(conn)
+    async with app.run_test(size=SIZE) as pilot:
+        await pilot.press("slash", *"real", "enter")
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+
+        assert not isinstance(app.screen, SearchScreen)  # the dialog closed
+        assert len(ids(app, "#feeds")) == 3
+        assert app.feeds[app.feed_id].url == NEW_URL  # and the reader jumped to the feed
+
+
+async def test_search_enter_on_a_feed_you_have_jumps_to_it(conn, small_catalog):
+    app = make_app(conn)
+    async with app.run_test(size=SIZE) as pilot:
+        await pilot.press("slash", *"python", "down", "enter")
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+
+        assert app.query_one("#articles").border_title == "Sample RSS"
+        assert len(ids(app, "#feeds")) == 2
+
+
+async def test_search_a_broken_feed_is_not_added(conn, small_catalog):
+    app = make_app(conn)  # the test network answers nothing: every feed is "down"
+    async with app.run_test(size=SIZE) as pilot:
+        await pilot.press("slash", *"real", "enter")
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        assert len(ids(app, "#feeds")) == 2
+
+
+async def test_search_browse_a_category_and_come_back(conn, small_catalog):
+    app = make_app(conn)
+    async with app.run_test(size=SIZE) as pilot:
+        await pilot.press("slash", "down", "enter")  # News -> Programming, open it
+        await pilot.pause()
+        assert rows(app) == [NEW_URL]
+        assert text_of(app, "#search-title") == "Find feeds · Programming"
+
+        await pilot.press("escape")  # back to the categories, where we were
+        await pilot.pause()
+        assert highlighted(app) == "Programming"
+
+        await pilot.press("escape")  # and out
+        assert not isinstance(app.screen, SearchScreen)
+        assert app.focused.id == "feeds"
+
+
+async def test_search_typing_inside_a_category_searches_everything(conn, small_catalog):
+    app = make_app(conn)
+    async with app.run_test(size=SIZE) as pilot:
+        await pilot.press("slash", "enter", *"python")  # inside News, then type
+        await pilot.pause()
+        assert rows(app) == [NEW_URL, RSS_URL]
+
+        await pilot.press("escape")  # no longer in a category: esc closes
+        assert not isinstance(app.screen, SearchScreen)
+
+
+async def test_search_tab_goes_back_to_the_categories(conn, small_catalog):
+    app = make_app(conn)
+    async with app.run_test(size=SIZE) as pilot:
+        await pilot.press("slash", *"python", "tab")
+        await pilot.pause()
+        assert app.screen.query_one("#topic").value == ""
+        assert rows(app) == ["News", "Programming", "Tech", "Brazil"]
+
+
+async def test_search_without_matches(conn, small_catalog):
+    app = make_app(conn)
+    async with app.run_test(size=SIZE) as pilot:
+        await pilot.press("slash", *"knitting")
+        await pilot.pause()
+        assert rows(app) == []
+        (note,) = app.screen.query_one("#results").options
+        assert "No feeds in the catalog match “knitting”" in str(note.prompt)
+
+        await pilot.press("enter", "down", "pagedown")  # nothing to pick: no crash
+        assert isinstance(app.screen, SearchScreen)
+        assert len(ids(app, "#feeds")) == 2
+
+
+async def test_search_shows_only_the_best_matches(conn, small_catalog):
+    small_catalog += [
+        CatalogFeed(f"Chess {n:02}", f"https://chess{n}.example/feed", "", "Chess", "topic")
+        for n in range(60)
+    ]
+    app = make_app(conn)
+    async with app.run_test(size=SIZE) as pilot:
+        await pilot.press("slash", *"chess")
+        await pilot.pause()
+        assert len(rows(app)) == 50
+        assert text_of(app, "#search-title") == "Find feeds · 60 feeds, showing the best 50"
+
+        for _ in range(8):  # paging past the end stops on the last row
+            await pilot.press("pagedown")
+        assert highlighted(app) == "https://chess49.example/feed"
+
+
+async def test_search_paging_up_stops_on_the_first_row(conn, small_catalog):
+    app = make_app(conn)
+    async with app.run_test(size=SIZE) as pilot:
+        await pilot.press("slash", "down", "pageup")  # above News is only a heading
+        assert highlighted(app) == "News"
+
+
+async def test_typing_in_search_does_not_trigger_shortcuts(conn, small_catalog):
+    app = make_app(conn)
+    async with app.run_test(size=SIZE) as pilot:
+        await pilot.press("slash", "q", "d", "r", "m", "slash", "escape")
+        assert app.is_running
+        assert not isinstance(app.screen, SearchScreen)
+        assert len(ids(app, "#feeds")) == 2
+        assert unread(conn) == {"Sample Atom": 2, "Sample RSS": 3}
 
 
 # --- refreshing, status, errors, theme ---------------------------------------
