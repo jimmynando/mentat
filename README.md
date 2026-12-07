@@ -99,10 +99,18 @@ Tests never touch your real database, settings or the internet: `tests/conftest.
 | `db.py` | SQLite schema and queries |
 | `fetch.py` | download feeds in parallel, parse RSS/Atom, find a site's feed, store new articles |
 | `opml.py` | OPML import/export |
+| `catalog.py`, `catalog.json` | the built-in catalog of popular feeds, and searching it |
 | `render.py` | HTML → Markdown, dates, reading time |
 | `config.py` | the settings file |
 | `cli.py` | the `mentat` command and its subcommands |
 | `app.py`, `app.tcss` | the Textual app and its styles |
+
+The catalog is built from [awesome-rss-feeds](https://github.com/plenaryapp/awesome-rss-feeds) (public domain). To pick up changes made to that list:
+
+```bash
+git clone https://github.com/plenaryapp/awesome-rss-feeds /tmp/awesome-rss-feeds
+uv run python scripts/build_catalog.py /tmp/awesome-rss-feeds   # rewrites src/mentat/catalog.json
+```
 
 Work happens on a short branch per change, merged into `main` through a pull request.
 
@@ -111,7 +119,7 @@ Work happens on a short branch per change, merged into `main` through a pull req
 Ideas for later:
 
 - **Search for feeds by topic**: press `/` in the reader (or run `mentat search python`), type a topic, and subscribe to a result with `enter`. With an empty search, browse by category.
-  - Results come first from a built-in catalog of ~500 popular feeds from [awesome-rss-feeds](https://github.com/plenaryapp/awesome-rss-feeds) (public domain). It is instant, works offline and is private.
+  - Results come first from a built-in catalog of ~800 popular feeds from [awesome-rss-feeds](https://github.com/plenaryapp/awesome-rss-feeds) (public domain). It is instant, works offline and is private.
   - Then from an online search (Feedly's public search), for niche topics the catalog lacks. This sends your search words to Feedly, so there will be a setting to turn it off.
-  - Planned in four steps: the catalog, `mentat search`, the search screen, then online results.
+  - Planned in four steps: the catalog (done), `mentat search`, the search screen, then online results.
 - **Open in browser**: an `o` key that opens the current article in your web browser.
