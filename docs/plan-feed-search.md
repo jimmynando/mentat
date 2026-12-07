@@ -1,0 +1,53 @@
+# Plan: search for feeds by topic
+
+Planned on 2026-12-04. Step 1 (the catalog) is done; steps 2 to 4 remain. The short version is in the [README roadmap](../README.md#roadmap).
+
+**The idea:** press `/` in the reader (or `mentat search python` in the terminal), type a topic, see matching feeds, and press `enter` on one to subscribe.
+
+## Where the feeds come from
+
+There is no official "Google for RSS", so mentat needs a source of feeds. Two were checked, and both work:
+
+| | **A. Built-in catalog** | **B. Online search (Feedly)** |
+|---|---|---|
+| What | A list of ~800 popular feeds, sorted into categories (Tech, Science, News, Food…) and countries, shipped inside mentat | Ask Feedly's public search, the same one their app uses |
+| Source | [awesome-rss-feeds](https://github.com/plenaryapp/awesome-rss-feeds): public domain (CC0), still updated (last change Oct 2026) | `cloud.feedly.com/v3/search/feeds?query=…`: tested, works with no account |
+| Good | Instant, works offline, private, never breaks | Finds almost anything, even niche topics, and shows how popular each feed is |
+| Bad | Only covers what's on the list; goes stale until we update it | Not officially documented, so it could change or stop working. Your search words go to Feedly. Results mix languages (the "python" test returned Japanese and Russian feeds) |
+
+**Recommendation: both, in this order.** The built-in catalog comes first: it's reliable and also gives you something to browse with no idea in mind. Online search is added on top for anything the catalog lacks. If Feedly ever stops working, the catalog still does.
+
+## How it would look
+
+```
+╭─ Find feeds ───────────────────────────────────────────╮
+│ python▏                                                │
+│                                                        │
+│ In the catalog                                         │
+│ ● Real Python            realpython.com      Tech      │
+│ ✓ Simon Willison         simonwillison.net   Tech      │  ← already subscribed
+│ Online                                                 │
+│   Python Software Foundation News   1.4k readers       │
+│   Awesome Python Weekly             2.0k readers       │
+│                                                        │
+│ enter subscribe · tab browse categories · esc close    │
+╰────────────────────────────────────────────────────────╯
+```
+
+- **Empty search box:** a list of categories to browse.
+- **Typing:** catalog matches appear right away. Online results arrive half a second after you stop typing, so mentat doesn't send a request on every key press.
+- **Subscribing:** `enter` reuses the existing `add_and_fetch`, so the checks for broken feeds and already-subscribed feeds still apply.
+
+## Steps
+
+One branch and PR each.
+
+1. **Catalog:** add the curated list as a data file in the package, plus `catalog.py` to load and search it. Tests. **Done:** 837 feeds in 41 topics and 25 countries. It is broad rather than deep: `security` finds 22 feeds and `news` 293, but `python` finds 1 and `rust` and `linux` none, so online search (step 4) matters for niche topics.
+2. **`mentat search <topic>`:** prints a table of matches with their addresses (`mentat add` then subscribes). The easiest place to check that results are useful.
+3. **Search screen in the reader:** the `/` dialog above, catalog only.
+4. **Online search:** Feedly results in both the CLI and the screen, with a clear error when offline, and a setting to turn it off for anyone who doesn't want searches leaving their machine.
+
+## Decide when we start
+
+- Is it OK for searches to go to Feedly (step 4)? Or keep it to the catalog only?
+- Should the `a` dialog also search when you type a word rather than an address? That would make `a` the one place to add anything. Simpler to use, but slightly more "magic".
