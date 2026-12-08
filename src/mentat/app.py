@@ -2,13 +2,14 @@
 
 import sqlite3
 import textwrap
+from collections.abc import Callable
 from dataclasses import replace
 from functools import partial
 from datetime import UTC, datetime
 
 from rich.table import Table
 from rich.text import Text
-from textual import on, work
+from textual import events, on, work
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
@@ -16,6 +17,7 @@ from textual.content import Content
 from textual.screen import ModalScreen
 from textual.widgets import Footer, Input, Label, Markdown, OptionList, Static
 from textual.widgets.option_list import Option, OptionDoesNotExist
+from textual.worker import Worker, get_current_worker
 
 from mentat import catalog, config, db, fetch, online, render
 from mentat.render import plural
@@ -318,6 +320,71 @@ class ConfirmScreen(ModalScreen[bool]):
         self.dismiss(answer)
 
 
+class BusyScreen(ModalScreen[None]):
+    """Locks the screen while something loads, then says how it went.
+
+    While loading it shows a spinner, and esc cancels. When the work is done
+    the app calls `finish()`: with no text the box just closes, good news
+    shows for a moment and closes by itself, and a problem stays until a key
+    is pressed.
+    """
+
+    GOOD_NEWS_SECONDS = 1.5  # how long a success message stays up
+
+    def __init__(self, message: str, on_cancel: Callable[[], object]) -> None:
+        super().__init__()
+        self.message = message
+        self.on_cancel = on_cancel  # stops the work when esc is pressed
+        self.working = True
+        self.frame = 0
+
+    def compose(self) -> ComposeResult:
+        with Vertical(classes="dialog"):
+            yield Static(id="busy-message", markup=False)
+            yield Label("esc to cancel", classes="dialog-hint", id="busy-hint", markup=False)
+
+    def on_mount(self) -> None:
+        self.spinner = self.set_interval(0.1, self.spin)
+        self.spin()
+
+    def spin(self) -> None:
+        self.frame = (self.frame + 1) % len(SPINNER)
+        self.query_one("#busy-message", Static).update(
+            Text.assemble((SPINNER[self.frame], self.app.accent()), " ", self.message)
+        )
+
+    def finish(self, text: str | None = None, *, problem: bool = False) -> None:
+        """The work is over: close, or show `text` as good news or as a problem."""
+        self.working = False
+        self.spinner.stop()
+        if text is None:
+            self.close()
+            return
+        mark, colour = ("!", "error") if problem else ("✓", "success")
+        self.query_one("#busy-message", Static).update(
+            Text.assemble((mark, f"bold {self.app.color(colour)}"), " ", text)
+        )
+        hint = self.query_one("#busy-hint", Label)
+        if problem:
+            hint.update("press any key to close")
+        else:
+            hint.display = False
+            self.set_timer(self.GOOD_NEWS_SECONDS, self.close)
+
+    def close(self) -> None:
+        if self.is_current:  # not closed already, by a key or by the timer
+            self.dismiss()
+
+    def on_key(self, event: events.Key) -> None:
+        event.stop()
+        if not self.working:
+            self.close()  # any key puts the result away
+        elif event.key == "escape":
+            self.working = False
+            self.on_cancel()
+            self.close()
+
+
 # --- the app -----------------------------------------------------------------
 
 
@@ -354,9 +421,16 @@ class MentatApp(App):
         self.open_article_id: int | None = None
         self.unread_only = False
         self.refreshing = False
+        self.refresh_job: Worker[None] | None = None  # the refresh that is running
         self.last_refresh: datetime | None = None
         self.spinner_frame = 0
         self.saved_theme = DEFAULT_THEME
+
+    def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
+        """While the loading popup is up, every key is locked except quitting."""
+        if isinstance(self.screen, BusyScreen):
+            return action == "quit"
+        return True
 
     def compose(self) -> ComposeResult:
         with Horizontal():
@@ -651,24 +725,21 @@ class MentatApp(App):
     @work(group="add")
     async def add_feed(self, url: str) -> None:
         url = fetch.normalize_url(url)
-        self.notify(f"Adding {url}…", timeout=3)
+        busy = BusyScreen(f"Adding {url}…", partial(self.workers.cancel_group, self, "add"))
+        await self.push_screen(busy)
         result = await fetch.add_and_fetch(self.conn, url)
         if result.error:
-            self.notify(
-                f"Could not add {url}: {result.error}", severity="error", markup=False
-            )
+            busy.finish(f"Could not add {url}\n  {result.error}", problem=True)
             return
         self.feed_id = result.feed_id  # jump to it, new or not
         self.reload()
         feed = self.feeds[result.feed_id]
         if result.already:
-            self.notify(f"Already subscribed to {feed.display_title}", markup=False)
+            busy.finish(f"Already subscribed to {feed.display_title}")
             return
         found = f" from {result.url}" if result.url != url else ""
-        self.notify(
-            f"Added {feed.display_title}{found} "
-            f"({result.new} {plural(result.new, 'article')})",
-            markup=False,
+        busy.finish(
+            f"Added {feed.display_title}{found} ({result.new} {plural(result.new, 'article')})"
         )
 
     def action_delete_feed(self) -> None:
@@ -694,7 +765,11 @@ class MentatApp(App):
         self.start_refresh(quiet=False)
 
     def start_refresh(self, quiet: bool) -> None:
-        """Fetch all feeds in the background, unless a refresh is already running.
+        """Fetch all feeds, unless a refresh is already running.
+
+        The loading popup locks the screen meanwhile. When a dialog is open
+        (you may be typing in it) the refresh runs in the background instead,
+        with only the corner text to show for it.
 
         quiet=True is for automatic refreshes: they only speak up when there's
         something new, and leave errors to the ! markers in the feed list.
@@ -708,32 +783,51 @@ class MentatApp(App):
         self.refreshing = True
         self.spinner.resume()
         self.update_status()
-        self.refresh_worker(quiet)
+        self.refresh_job = self.refresh_worker(quiet, popup=len(self.screen_stack) == 1)
 
     @work(group="refresh")
-    async def refresh_worker(self, quiet: bool) -> None:
+    async def refresh_worker(self, quiet: bool, popup: bool) -> None:
+        busy = None
+        if popup:
+            count = len(self.feeds)
+            busy = BusyScreen(f"Fetching {count} {plural(count, 'feed')}…", self.cancel_refresh)
+            await self.push_screen(busy)
         try:
             results = await fetch.refresh_all(self.conn)
         finally:
-            self.refreshing = False
-            self.spinner.pause()
+            # After esc, cancel_refresh() has tidied up already, and a new
+            # refresh may be running by now: leave its state alone.
+            if self.refresh_job is get_current_worker():
+                self.refreshing = False
+                self.spinner.pause()
         self.last_refresh = datetime.now(UTC)
         self.reload()
         self.update_status()
 
         new = sum(r.new for r in results)
         failed = [r for r in results if r.error]
-        if quiet and not new:
-            return
+        problem = bool(failed) and not quiet
         message = f"{new} new {plural(new, 'article')}"
-        if failed and not quiet:
+        if problem:
             names = ", ".join(self.feeds[r.feed_id].display_title for r in failed)
-            message += f"\n{len(failed)} failed: {names}"
-        self.notify(
-            message,
-            severity="warning" if failed and not quiet else "information",
-            markup=False,
-        )
+            message += f"\n  {len(failed)} failed: {names}"
+        if quiet and not new:
+            message = None  # nothing worth saying
+        if busy is not None:
+            busy.finish(message, problem=problem)
+        elif message:
+            self.notify(
+                message, severity="warning" if problem else "information", markup=False
+            )
+
+    def cancel_refresh(self) -> None:
+        """Stop a refresh half-way (esc in the popup). What it fetched so far is kept."""
+        self.workers.cancel_group(self, "refresh")
+        self.refresh_job = None
+        self.refreshing = False
+        self.spinner.pause()
+        self.reload()
+        self.update_status()
 
     def spin(self) -> None:
         self.spinner_frame = (self.spinner_frame + 1) % len(SPINNER)

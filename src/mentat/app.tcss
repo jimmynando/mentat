@@ -94,6 +94,7 @@ ModalScreen {
 
 .dialog {
     width: 64;
+    max-width: 100%;
     height: auto;
     border: round $accent;
     background: $surface;
