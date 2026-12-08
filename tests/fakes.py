@@ -1,5 +1,6 @@
 """Shared test helpers: sample feeds and a fake network."""
 
+import json
 from pathlib import Path
 
 import httpx
@@ -7,6 +8,21 @@ import httpx
 FIXTURES = Path(__file__).parent / "fixtures"
 RSS = (FIXTURES / "sample_rss.xml").read_bytes()
 ATOM = (FIXTURES / "sample_atom.xml").read_bytes()
+
+
+def feedly_answer(*feeds: tuple) -> bytes:
+    """What Feedly's search would send back for (address, title, subscribers[, description])."""
+    results = []
+    for url, title, subscribers, *description in feeds:
+        results.append(
+            {
+                "feedId": f"feed/{url}",
+                "title": title,
+                "subscribers": subscribers,
+                "description": description[0] if description else "",
+            }
+        )
+    return json.dumps({"results": results}).encode()
 
 
 def fake_client(routes: dict) -> httpx.AsyncClient:

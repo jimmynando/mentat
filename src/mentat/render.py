@@ -53,3 +53,12 @@ def full_date(iso: str | None) -> str:
 
 def plural(count: int, word: str) -> str:
     return word if count == 1 else f"{word}s"
+
+
+def short_count(count: int) -> str:
+    """A big number in little space: "950", "1.4k", "2.1M"."""
+    if count < 1000:
+        return str(count)
+    if count < 1_000_000:
+        return f"{count / 1000:.1f}k"
+    return f"{count / 1_000_000:.1f}M"

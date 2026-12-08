@@ -3,6 +3,7 @@
 import sqlite3
 import textwrap
 from dataclasses import replace
+from functools import partial
 from datetime import UTC, datetime
 
 from rich.table import Table
@@ -16,7 +17,7 @@ from textual.screen import ModalScreen
 from textual.widgets import Footer, Input, Label, Markdown, OptionList, Static
 from textual.widgets.option_list import Option
 
-from mentat import catalog, config, db, fetch, render
+from mentat import catalog, config, db, fetch, online, render
 from mentat.render import plural
 
 DEFAULT_THEME = "tokyo-night"
@@ -36,7 +37,8 @@ PARENT = {"reader": "articles", "articles": "feeds"}
 
 PLACEHOLDER = "Pick an article and press **enter** to read it."
 SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
-SEARCH_ROWS = 50  # most feeds the search screen lists at once
+SEARCH_ROWS = 50  # most catalog feeds the search screen lists at once
+ONLINE_STATUS = "online-status"  # id of the row that says how the online search is going
 
 
 # --- widgets -----------------------------------------------------------------
@@ -85,13 +87,18 @@ class AddFeedScreen(ModalScreen[str | None]):
 
 
 class SearchScreen(ModalScreen[str | None]):
-    """Find a feed in the built-in catalog, by topic or by browsing categories.
+    """Find a feed by topic, or by browsing the catalog's categories.
 
     Returns the address of the chosen feed, or None when closed.
 
     The cursor stays in the text box the whole time, like in the command
     palette: typing searches, and the arrow keys move through the list below.
+    Catalog matches appear at once; online ones (from Feedly) follow shortly
+    after you stop typing, unless `ask_online` is off.
     """
+
+    ONLINE_DELAY = 0.5  # seconds without typing before Feedly is asked
+    ONLINE_MIN = 2  # shortest topic worth sending
 
     BINDINGS = [
         Binding("escape", "back", show=False),
@@ -102,11 +109,14 @@ class SearchScreen(ModalScreen[str | None]):
         Binding("pageup", "list('page_up')", show=False),
     ]
 
-    def __init__(self, subscribed: set[str]) -> None:
+    def __init__(self, subscribed: set[str], ask_online: bool = True) -> None:
         super().__init__()
         self.subscribed = subscribed  # addresses of the feeds you already have
+        self.ask_online = ask_online  # may the topic be sent to Feedly?
         self.category: str | None = None  # the category being browsed, if any
-        self.shown: dict[str, catalog.CatalogFeed] = {}  # the listed feeds, by address
+        # The listed feeds, by address.
+        self.shown: dict[str, catalog.CatalogFeed | online.OnlineFeed] = {}
+        self.online_timer = None  # counts down to the next online search
 
     def compose(self) -> ComposeResult:
         with Vertical(classes="dialog", id="search"):
@@ -125,17 +135,22 @@ class SearchScreen(ModalScreen[str | None]):
 
     def show_rows(self) -> None:
         """Fill the list with search results, a category's feeds, or the categories."""
+        self.cancel_online()  # whatever was being searched for is out of date now
         topic = self.query_one("#topic", Input).value.strip()
+        go_online = self.ask_online and len(topic) >= self.ONLINE_MIN
         title = "Find feeds"
         if topic:
             found = catalog.search(topic)
             options = self.feed_options(found, topic)
-            hint = "tab browse categories · esc close"
+            hint = "enter subscribe · tab browse categories · esc close"
             if found:
-                hint = f"enter subscribe · {hint}"
-                title += f" · {len(found)} {plural(len(found), 'feed')}"
+                title += f" · {len(found)} in the catalog"
             if len(found) > SEARCH_ROWS:
                 title += f", showing the best {SEARCH_ROWS}"
+            if go_online:
+                if found:
+                    options.insert(0, self.note("In the catalog"))
+                options += [self.note("Online, from Feedly"), self.note("searching…", ONLINE_STATUS)]
         elif self.category:
             options = self.feed_options(catalog.in_category(self.category))
             title += f" · {self.category}"
@@ -153,23 +168,24 @@ class SearchScreen(ModalScreen[str | None]):
         results.highlighted = next(
             (index for index, option in enumerate(options) if not option.disabled), None
         )
+        if topic and go_online:
+            # Wait until the typing pauses, so not every key press goes to Feedly.
+            self.online_timer = self.set_timer(
+                self.ONLINE_DELAY, partial(self.search_online, topic)
+            )
 
     def feed_options(self, feeds: list[catalog.CatalogFeed], topic: str = "") -> list[Option]:
         """Rows for search results (`topic` given) or for one category's feeds."""
         self.shown = {feed.url: feed for feed in feeds[:SEARCH_ROWS]}
         if not feeds:
             return [self.note(f"No feeds in the catalog match “{topic}”.")]
-        return [
-            Option(
-                self.row(
-                    "✓" if feed.url in self.subscribed else "",
-                    Text(feed.title, style="dim" if feed.url in self.subscribed else ""),
-                    feed.category if topic else "",  # inside a category it's in the title
-                ),
-                id=feed.url,
-            )
-            for feed in self.shown.values()
-        ]
+        # Inside a category the label would repeat the title on every row.
+        return [self.feed_option(feed, feed.label if topic else "") for feed in self.shown.values()]
+
+    def feed_option(self, feed: catalog.CatalogFeed | online.OnlineFeed, label: str) -> Option:
+        have = feed.url in self.subscribed
+        name = Text(feed.title, style="dim" if have else "")
+        return Option(self.row("✓" if have else "", name, label), id=feed.url)
 
     def category_options(self) -> list[Option]:
         self.shown = {}
@@ -191,11 +207,42 @@ class SearchScreen(ModalScreen[str | None]):
         row.add_row(Text(marker, style=self.app.color("success")), name, Text(aside, style="dim"))
         return row
 
-    def note(self, text: str) -> Option:
+    def note(self, text: str, id: str | None = None) -> Option:
         """A line that can't be picked: a heading, or a message."""
-        return Option(Text(text, style="dim"), disabled=True)
+        return Option(Text(text, style="dim"), id=id, disabled=True)
 
-    def show_details(self, feed: catalog.CatalogFeed | None) -> None:
+    # --- online results ---------------------------------------------------------
+
+    def cancel_online(self) -> None:
+        """Drop an online search that is waiting to start or still under way."""
+        if self.online_timer is not None:
+            self.online_timer.stop()
+            self.online_timer = None
+        self.workers.cancel_group(self, "online")
+
+    @work(group="online", exclusive=True)
+    async def search_online(self, topic: str) -> None:
+        """Ask Feedly, then add its feeds under the catalog's without moving the highlight."""
+        results = self.query_one("#results", OptionList)
+        try:
+            found = await online.search(topic)
+        except online.SearchError as exc:
+            problem = Text(f"Could not search online: {exc}", style=self.app.color("warning"))
+            results.replace_option_prompt(ONLINE_STATUS, problem)
+            return
+        new = [feed for feed in found if feed.url not in self.shown]  # not already listed
+        if not new:
+            results.replace_option_prompt(
+                ONLINE_STATUS, Text("Nothing more found online.", style="dim")
+            )
+            return
+        self.shown.update({feed.url: feed for feed in new})
+        results.remove_option(ONLINE_STATUS)
+        results.add_options(self.feed_option(feed, feed.label) for feed in new)
+        if results.highlighted is None:  # the catalog had nothing to highlight
+            results.action_first()
+
+    def show_details(self, feed: catalog.CatalogFeed | online.OnlineFeed | None) -> None:
         """Below the list: the highlighted feed's address and what it is about."""
         about = textwrap.shorten(feed.description, 130, placeholder="…") if feed else ""
         self.query_one("#search-address", Static).update(feed.url if feed else "")
@@ -568,7 +615,8 @@ class MentatApp(App):
             if url:
                 self.add_feed(url)
 
-        self.push_screen(SearchScreen({feed.url for feed in self.feeds.values()}), chosen)
+        subscribed = {feed.url for feed in self.feeds.values()}
+        self.push_screen(SearchScreen(subscribed, ask_online=config.online_search()), chosen)
 
     @work(group="add")
     async def add_feed(self, url: str) -> None:

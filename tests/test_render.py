@@ -58,3 +58,11 @@ def test_html_to_markdown_handles_empty_and_plain_text():
 def test_reading_minutes():
     assert render.reading_minutes("") == 1
     assert render.reading_minutes("word " * 230 * 4) == 4
+
+
+@pytest.mark.parametrize(
+    ("count", "expected"),
+    [(0, "0"), (999, "999"), (1000, "1.0k"), (1984, "2.0k"), (12_345, "12.3k"), (2_100_000, "2.1M")],
+)
+def test_short_count(count, expected):
+    assert render.short_count(count) == expected

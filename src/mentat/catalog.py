@@ -22,6 +22,11 @@ class CatalogFeed:
     category: str  # a topic ("Programming") or a country ("Brazil")
     kind: str  # "topic" or "country": which of the two `category` is
 
+    @property
+    def label(self) -> str:
+        """The short text shown next to the name: the category."""
+        return self.category
+
 
 @cache
 def load() -> tuple[CatalogFeed, ...]:

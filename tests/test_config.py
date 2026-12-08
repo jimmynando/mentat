@@ -26,3 +26,12 @@ def test_set_value_round_trip_and_keeps_other_keys(monkeypatch, tmp_path):
     config.set_value("interval", 30)
     config.set_value("theme", 'nord "quoted" \\ é')
     assert config.load() == {"interval": 30, "theme": 'nord "quoted" \\ é'}
+
+
+def test_online_search_is_on_unless_turned_off():
+    assert config.online_search() is True
+    config.set_value("online_search", False)
+    assert config.online_search() is False
+    assert config.path().read_text() == "online_search = false\n"  # as you would type it
+    config.set_value("online_search", True)
+    assert config.online_search() is True
