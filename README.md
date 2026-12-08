@@ -84,6 +84,17 @@ Moving the highlight doesn't mark anything read: only opening an article does, h
 
 A red `!` next to a feed means its last refresh failed; the reason is shown at the bottom of the article list.
 
+**While mentat is loading**
+
+Adding a feed and refreshing (with `r`, when mentat starts, and every 15 minutes) open a small box that says what is being fetched. Nothing else responds until it is done, so a key can't land on a list that is about to change.
+
+- `esc` cancels. What was already fetched is kept; a feed that was being added is not added.
+- Good news ("Added …", "3 new articles") shows for a moment and closes by itself. An automatic refresh that finds nothing new closes without a word.
+- A problem ("Could not add …", "1 failed: …") stays until you press a key.
+- `ctrl+q` still quits.
+
+If a dialog is open when an automatic refresh is due, it runs in the background instead, so it never interrupts your typing.
+
 **Finding feeds (`/`)**
 
 The cursor stays in the text box, so you just type: matches from the catalog appear as you go, and matches from the online search are added under them half a second after you stop typing. With the box empty you get the catalog's categories to browse instead.
@@ -125,7 +136,7 @@ Feedly's search is not an officially documented service, so it could change or s
 ## Development
 
 ```bash
-uv run pytest               # all tests; offline and fast (~35 s)
+uv run pytest               # all tests; offline (~50 s)
 ```
 
 Tests never touch your real database, settings or the internet: `tests/conftest.py` points them at temporary files and a fake network.

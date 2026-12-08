@@ -7,7 +7,7 @@ import pytest
 from textual.content import Content
 
 from mentat import catalog, config, db, fetch, online
-from mentat.app import DEFAULT_THEME, MentatApp, SearchScreen
+from mentat.app import DEFAULT_THEME, AddFeedScreen, BusyScreen, MentatApp, SearchScreen
 from mentat.catalog import CatalogFeed
 from tests.fakes import ATOM, RSS, fake_client, feedly_answer
 
@@ -652,6 +652,207 @@ async def test_nothing_is_sent_when_online_search_is_off(
         await settle(app, pilot)
         assert rows(app) == [NEW_URL, RSS_URL]
         assert notes(app) == []
+
+
+# --- the loading popup -------------------------------------------------------
+
+
+@pytest.fixture
+def slow_network(monkeypatch):
+    """A network that takes a moment to answer, so the popup is seen while loading.
+
+    Returns the address -> answer map to fill in (bytes, or an int status code);
+    addresses not in it answer 404. Its "wait" entry is how long answers take.
+    """
+    routes = {"wait": 0.6}
+
+    async def handler(request):
+        await asyncio.sleep(routes["wait"])
+        answer = routes.get(str(request.url), 404)
+        if isinstance(answer, int):
+            return httpx.Response(answer)
+        return httpx.Response(200, content=answer)
+
+    monkeypatch.setattr(
+        fetch, "make_client", lambda: httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    )
+    return routes
+
+
+@pytest.fixture
+def brief_news(monkeypatch):
+    """Good news closes sooner, so tests don't wait long for it."""
+    monkeypatch.setattr(BusyScreen, "GOOD_NEWS_SECONDS", 0.3)
+
+
+def popup(app):
+    """What the loading popup says (message, hint), or None when it isn't up."""
+    if not isinstance(app.screen, BusyScreen):
+        return None
+    hint = app.screen.query_one("#busy-hint")
+    return (
+        str(app.screen.query_one("#busy-message").content),
+        str(hint.content) if hint.display else None,
+    )
+
+
+async def test_adding_a_feed_locks_the_screen_until_it_is_done(conn, slow_network, brief_news):
+    slow_network["https://new.example.com/feed"] = RSS.replace(b"Sample RSS", b"Brand New")
+    slow_network["wait"] = 1.0  # long enough to press a row of keys meanwhile
+    app = make_app(conn)
+    async with app.run_test(size=SIZE) as pilot:
+        await pilot.press("a", *"new.example.com/feed", "enter")
+        await pilot.pause(0.1)
+        message, hint = popup(app)
+        assert message.endswith(" Adding https://new.example.com/feed…")
+        assert hint == "esc to cancel"
+
+        await pilot.press("d", "a", "r", "slash", "ctrl+p", "q", "enter", "j")  # all locked
+        assert popup(app) is not None and len(app.screen_stack) == 2
+        assert app.is_running
+
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        assert popup(app) == ("✓ Added Brand New (3 articles)", None)
+
+        await pilot.pause(0.5)  # good news closes by itself
+        assert popup(app) is None
+        assert app.query_one("#articles").border_title == "Brand New"  # jumped to it
+        assert len(ids(app, "#feeds")) == 3  # and none of those keys did anything
+
+
+async def test_a_failed_add_stays_until_a_key_is_pressed(conn, brief_news):
+    app = make_app(conn)  # the test network answers nothing: every feed is "down"
+    async with app.run_test(size=SIZE) as pilot:
+        await pilot.press("a", *"gone.example.com", "enter")
+        await app.workers.wait_for_complete()
+        await pilot.pause(0.5)  # longer than good news stays up
+        message, hint = popup(app)
+        assert message.startswith("! Could not add https://gone.example.com\n")
+        assert "could not connect" in message
+        assert hint == "press any key to close"
+
+        await pilot.press("d")  # any key closes it, and does nothing else
+        assert popup(app) is None
+        assert app.focused.id == "feeds"
+        assert len(ids(app, "#feeds")) == 2
+
+
+async def test_adding_a_feed_you_have_says_so(conn):
+    app = make_app(conn)
+    async with app.run_test(size=SIZE) as pilot:
+        await pilot.press("a", *"rss.example.com/feed", "enter")
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        assert popup(app) == ("✓ Already subscribed to Sample RSS", None)
+
+
+async def test_esc_cancels_an_add(conn, slow_network):
+    slow_network["https://new.example.com/feed"] = RSS
+    app = make_app(conn)
+    async with app.run_test(size=SIZE) as pilot:
+        await pilot.press("a", *"new.example.com/feed", "enter")
+        await pilot.pause(0.1)
+        await pilot.press("escape")
+        assert popup(app) is None
+        assert app.focused.id == "feeds"
+
+        await pilot.pause(0.9)  # long enough for the answer to have arrived
+        assert len(db.list_feeds_with_unread_counts(conn)) == 2  # nothing was added
+
+
+async def test_refresh_shows_the_popup_and_reports_failures(conn, slow_network):
+    slow_network["https://rss.example.com/feed"] = RSS.replace(b"rss-1", b"rss-1-new")
+    slow_network["https://atom.example.com/feed"] = 500
+    app = make_app(conn)
+    async with app.run_test(size=SIZE) as pilot:
+        await pilot.press("r")
+        await pilot.pause(0.1)
+        message, hint = popup(app)
+        assert message.endswith(" Fetching 2 feeds…")
+        assert hint == "esc to cancel"
+
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        assert popup(app) == ("! 1 new article\n  1 failed: Sample Atom", "press any key to close")
+
+        await pilot.press("space")
+        assert popup(app) is None
+        assert unread(conn)["Sample RSS"] == 4
+
+
+async def test_esc_cancels_a_refresh(conn, slow_network):
+    slow_network["https://rss.example.com/feed"] = RSS.replace(b"rss-1", b"rss-1-new")
+    app = make_app(conn)
+    async with app.run_test(size=SIZE) as pilot:
+        await pilot.press("r")
+        await pilot.pause(0.1)
+        await pilot.press("escape")
+        assert popup(app) is None
+        assert not app.refreshing
+        assert "refreshing" not in str(app.query_one("#status").content)
+        await pilot.pause(0.9)
+        assert unread(conn)["Sample RSS"] == 3  # the answer came too late to count
+
+        await pilot.press("r")  # and refreshing again works
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        assert not app.refreshing
+        assert unread(conn)["Sample RSS"] == 4
+
+
+async def test_automatic_refresh_shows_the_popup_too(conn, slow_network, brief_news):
+    slow_network["https://rss.example.com/feed"] = RSS.replace(b"rss-1", b"rss-1-new")
+    slow_network["https://atom.example.com/feed"] = 500
+    app = MentatApp(conn)  # the real default: refresh on start
+    async with app.run_test(size=SIZE) as pilot:
+        await pilot.pause(0.1)
+        assert popup(app)[0].endswith(" Fetching 2 feeds…")
+
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        # Failures are left to the ! markers in the list, so this is good news.
+        assert popup(app) == ("✓ 1 new article", None)
+        await pilot.pause(0.5)
+        assert popup(app) is None
+
+
+async def test_automatic_refresh_with_nothing_new_just_closes(conn, monkeypatch):
+    routes = {"https://rss.example.com/feed": RSS, "https://atom.example.com/feed": ATOM}
+    monkeypatch.setattr(fetch, "make_client", lambda: fake_client(routes))
+    app = MentatApp(conn)
+    async with app.run_test(size=SIZE) as pilot:
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        assert popup(app) is None
+        assert app.focused.id == "feeds"
+
+
+async def test_refresh_does_not_interrupt_a_dialog(conn, slow_network):
+    slow_network["https://rss.example.com/feed"] = RSS.replace(b"rss-1", b"rss-1-new")
+    app = make_app(conn)
+    async with app.run_test(size=SIZE) as pilot:
+        await pilot.press("a", "x")
+        app.start_refresh(quiet=True)  # as the timer does every few minutes
+        await pilot.pause(0.1)
+        assert isinstance(app.screen, AddFeedScreen)  # no popup over what you are typing
+        assert app.refreshing
+
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        assert isinstance(app.screen, AddFeedScreen)
+        assert unread(conn)["Sample RSS"] == 4  # it still fetched, in the background
+
+
+async def test_ctrl_q_still_quits_while_loading(conn, slow_network):
+    app = make_app(conn)
+    async with app.run_test(size=SIZE) as pilot:
+        await pilot.press("r")
+        await pilot.pause(0.1)
+        assert popup(app) is not None
+        await pilot.press("ctrl+q")
+        await pilot.pause(0.1)
+    assert app.return_code == 0  # it quit, without an error on the way out
 
 
 # --- refreshing, status, errors, theme ---------------------------------------
