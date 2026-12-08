@@ -6,10 +6,10 @@ import httpx
 import pytest
 from textual.content import Content
 
-from mentat import catalog, config, db, fetch
+from mentat import catalog, config, db, fetch, online
 from mentat.app import DEFAULT_THEME, MentatApp, SearchScreen
 from mentat.catalog import CatalogFeed
-from tests.fakes import ATOM, RSS, fake_client
+from tests.fakes import ATOM, RSS, fake_client, feedly_answer
 
 SIZE = (120, 36)
 
@@ -251,6 +251,18 @@ def small_catalog(monkeypatch):
     return feeds
 
 
+@pytest.fixture
+def catalog_only():
+    """Turn the online search off, as `online_search = false` in the settings does."""
+    config.set_value("online_search", False)
+
+
+@pytest.fixture
+def no_delay(monkeypatch):
+    """Ask Feedly almost at once instead of half a second after the last key."""
+    monkeypatch.setattr(SearchScreen, "ONLINE_DELAY", 0.01)
+
+
 def rows(app):
     """The ids of the rows that can be picked in the search screen's list."""
     return [o.id for o in app.screen.query_one("#results").options if not o.disabled]
@@ -265,7 +277,7 @@ def text_of(app, selector):
     return str(app.screen.query_one(selector).content)
 
 
-async def test_slash_opens_search_on_the_categories(conn, small_catalog):
+async def test_slash_opens_search_on_the_categories(conn, small_catalog, catalog_only):
     app = make_app(conn)
     async with app.run_test(size=SIZE) as pilot:
         await pilot.press("slash")
@@ -275,13 +287,13 @@ async def test_slash_opens_search_on_the_categories(conn, small_catalog):
         assert highlighted(app) == "News"
 
 
-async def test_search_lists_matches_as_you_type(conn, small_catalog):
+async def test_search_lists_matches_as_you_type(conn, small_catalog, catalog_only):
     app = make_app(conn)
     async with app.run_test(size=SIZE) as pilot:
         await pilot.press("slash", *"pyth")
         await pilot.pause()
         assert rows(app) == [NEW_URL, RSS_URL]
-        assert text_of(app, "#search-title") == "Find feeds · 2 feeds"
+        assert text_of(app, "#search-title") == "Find feeds · 2 in the catalog"
         # Below the list: the highlighted feed's address and description.
         assert text_of(app, "#search-address") == NEW_URL
         assert text_of(app, "#search-about") == "Python tutorials"
@@ -291,7 +303,7 @@ async def test_search_lists_matches_as_you_type(conn, small_catalog):
         assert text_of(app, "#search-address") == RSS_URL
 
 
-async def test_search_marks_feeds_you_already_have(conn, small_catalog):
+async def test_search_marks_feeds_you_already_have(conn, small_catalog, catalog_only):
     app = make_app(conn)
     async with app.run_test(size=SIZE) as pilot:
         await pilot.press("slash", *"python")
@@ -303,7 +315,7 @@ async def test_search_marks_feeds_you_already_have(conn, small_catalog):
         assert markers == {NEW_URL: "", RSS_URL: "✓"}
 
 
-async def test_search_enter_subscribes(conn, small_catalog, monkeypatch):
+async def test_search_enter_subscribes(conn, small_catalog, catalog_only, monkeypatch):
     monkeypatch.setattr(fetch, "make_client", lambda: fake_client({NEW_URL: RSS}))
     app = make_app(conn)
     async with app.run_test(size=SIZE) as pilot:
@@ -316,7 +328,7 @@ async def test_search_enter_subscribes(conn, small_catalog, monkeypatch):
         assert app.feeds[app.feed_id].url == NEW_URL  # and the reader jumped to the feed
 
 
-async def test_search_enter_on_a_feed_you_have_jumps_to_it(conn, small_catalog):
+async def test_search_enter_on_a_feed_you_have_jumps_to_it(conn, small_catalog, catalog_only):
     app = make_app(conn)
     async with app.run_test(size=SIZE) as pilot:
         await pilot.press("slash", *"python", "down", "enter")
@@ -327,7 +339,7 @@ async def test_search_enter_on_a_feed_you_have_jumps_to_it(conn, small_catalog):
         assert len(ids(app, "#feeds")) == 2
 
 
-async def test_search_a_broken_feed_is_not_added(conn, small_catalog):
+async def test_search_a_broken_feed_is_not_added(conn, small_catalog, catalog_only):
     app = make_app(conn)  # the test network answers nothing: every feed is "down"
     async with app.run_test(size=SIZE) as pilot:
         await pilot.press("slash", *"real", "enter")
@@ -336,7 +348,7 @@ async def test_search_a_broken_feed_is_not_added(conn, small_catalog):
         assert len(ids(app, "#feeds")) == 2
 
 
-async def test_search_browse_a_category_and_come_back(conn, small_catalog):
+async def test_search_browse_a_category_and_come_back(conn, small_catalog, catalog_only):
     app = make_app(conn)
     async with app.run_test(size=SIZE) as pilot:
         await pilot.press("slash", "down", "enter")  # News -> Programming, open it
@@ -353,7 +365,7 @@ async def test_search_browse_a_category_and_come_back(conn, small_catalog):
         assert app.focused.id == "feeds"
 
 
-async def test_search_typing_inside_a_category_searches_everything(conn, small_catalog):
+async def test_search_typing_inside_a_category_searches_everything(conn, small_catalog, catalog_only):
     app = make_app(conn)
     async with app.run_test(size=SIZE) as pilot:
         await pilot.press("slash", "enter", *"python")  # inside News, then type
@@ -364,7 +376,7 @@ async def test_search_typing_inside_a_category_searches_everything(conn, small_c
         assert not isinstance(app.screen, SearchScreen)
 
 
-async def test_search_tab_goes_back_to_the_categories(conn, small_catalog):
+async def test_search_tab_goes_back_to_the_categories(conn, small_catalog, catalog_only):
     app = make_app(conn)
     async with app.run_test(size=SIZE) as pilot:
         await pilot.press("slash", *"python", "tab")
@@ -373,7 +385,7 @@ async def test_search_tab_goes_back_to_the_categories(conn, small_catalog):
         assert rows(app) == ["News", "Programming", "Tech", "Brazil"]
 
 
-async def test_search_without_matches(conn, small_catalog):
+async def test_search_without_matches(conn, small_catalog, catalog_only):
     app = make_app(conn)
     async with app.run_test(size=SIZE) as pilot:
         await pilot.press("slash", *"knitting")
@@ -387,7 +399,7 @@ async def test_search_without_matches(conn, small_catalog):
         assert len(ids(app, "#feeds")) == 2
 
 
-async def test_search_shows_only_the_best_matches(conn, small_catalog):
+async def test_search_shows_only_the_best_matches(conn, small_catalog, catalog_only):
     small_catalog += [
         CatalogFeed(f"Chess {n:02}", f"https://chess{n}.example/feed", "", "Chess", "topic")
         for n in range(60)
@@ -397,21 +409,21 @@ async def test_search_shows_only_the_best_matches(conn, small_catalog):
         await pilot.press("slash", *"chess")
         await pilot.pause()
         assert len(rows(app)) == 50
-        assert text_of(app, "#search-title") == "Find feeds · 60 feeds, showing the best 50"
+        assert text_of(app, "#search-title") == "Find feeds · 60 in the catalog, showing the best 50"
 
         for _ in range(8):  # paging past the end stops on the last row
             await pilot.press("pagedown")
         assert highlighted(app) == "https://chess49.example/feed"
 
 
-async def test_search_paging_up_stops_on_the_first_row(conn, small_catalog):
+async def test_search_paging_up_stops_on_the_first_row(conn, small_catalog, catalog_only):
     app = make_app(conn)
     async with app.run_test(size=SIZE) as pilot:
         await pilot.press("slash", "down", "pageup")  # above News is only a heading
         assert highlighted(app) == "News"
 
 
-async def test_typing_in_search_does_not_trigger_shortcuts(conn, small_catalog):
+async def test_typing_in_search_does_not_trigger_shortcuts(conn, small_catalog, catalog_only):
     app = make_app(conn)
     async with app.run_test(size=SIZE) as pilot:
         await pilot.press("slash", "q", "d", "r", "m", "slash", "escape")
@@ -419,6 +431,160 @@ async def test_typing_in_search_does_not_trigger_shortcuts(conn, small_catalog):
         assert not isinstance(app.screen, SearchScreen)
         assert len(ids(app, "#feeds")) == 2
         assert unread(conn) == {"Sample Atom": 2, "Sample RSS": 3}
+
+
+# --- finding feeds online ----------------------------------------------------
+
+WEEKLY_URL = "https://weekly.example/feed"
+PYTHON_ANSWER = feedly_answer(
+    (WEEKLY_URL, "Python Weekly", 1984, "The week in Python"),
+    (RSS_URL, "Sample RSS, as Feedly calls it", 50),  # the catalog lists it already
+    ("https://pyfound.example/atom", "PSF News", 1),
+)
+
+
+def notes(app):
+    """The text of the rows that can't be picked: headings and messages."""
+    return [str(o.prompt) for o in app.screen.query_one("#results").options if o.disabled]
+
+
+async def settle(app, pilot):
+    """Let a pending online search start and finish."""
+    await pilot.pause(0.05)  # longer than the shortened wait before asking Feedly
+    await app.workers.wait_for_complete()
+    await pilot.pause()
+
+
+async def test_online_feeds_appear_under_the_catalog_ones(conn, small_catalog, no_delay, monkeypatch):
+    routes = {online.search_url("python"): PYTHON_ANSWER}
+    monkeypatch.setattr(fetch, "make_client", lambda: fake_client(routes))
+    app = make_app(conn)
+    async with app.run_test(size=SIZE) as pilot:
+        await pilot.press("slash", *"python")
+        await settle(app, pilot)
+
+        assert rows(app) == [NEW_URL, RSS_URL, WEEKLY_URL, "https://pyfound.example/atom"]
+        assert notes(app) == ["In the catalog", "Online, from Feedly"]
+        assert highlighted(app) == NEW_URL  # the highlight didn't move when they arrived
+
+        await pilot.press("down", "down")  # onto the first online feed
+        await pilot.pause()
+        assert text_of(app, "#search-address") == WEEKLY_URL
+        assert text_of(app, "#search-about") == "The week in Python"
+        last = app.screen.query_one("#results").highlighted_option.prompt
+        assert str(last.columns[2]._cells[0]) == "2.0k readers"
+
+
+async def test_online_feed_can_be_subscribed_to(conn, small_catalog, no_delay, monkeypatch):
+    routes = {
+        online.search_url("knitting"): feedly_answer(("https://yarn.example/rss", "Yarn", 7)),
+        "https://yarn.example/rss": RSS,
+    }
+    monkeypatch.setattr(fetch, "make_client", lambda: fake_client(routes))
+    app = make_app(conn)
+    async with app.run_test(size=SIZE) as pilot:
+        await pilot.press("slash", *"knitting")
+        await settle(app, pilot)
+        # The catalog has nothing, so the first online feed is highlighted.
+        assert notes(app) == ["No feeds in the catalog match “knitting”.", "Online, from Feedly"]
+        assert highlighted(app) == "https://yarn.example/rss"
+
+        await pilot.press("enter")
+        await settle(app, pilot)
+        assert app.feeds[app.feed_id].url == "https://yarn.example/rss"
+
+
+async def test_online_search_says_so_when_it_fails(conn, small_catalog, no_delay):
+    app = make_app(conn)  # the test network doesn't know Feedly: "offline"
+    async with app.run_test(size=SIZE) as pilot:
+        await pilot.press("slash", *"python")
+        await settle(app, pilot)
+        assert rows(app) == [NEW_URL, RSS_URL]  # the catalog's matches still stand
+        assert notes(app)[-1] == "Could not search online: could not connect (ConnectError)"
+
+
+async def test_online_search_with_nothing_new(conn, small_catalog, no_delay, monkeypatch):
+    routes = {online.search_url("python"): feedly_answer((RSS_URL, "Already listed", 5))}
+    monkeypatch.setattr(fetch, "make_client", lambda: fake_client(routes))
+    app = make_app(conn)
+    async with app.run_test(size=SIZE) as pilot:
+        await pilot.press("slash", *"python")
+        await settle(app, pilot)
+        assert rows(app) == [NEW_URL, RSS_URL]
+        assert notes(app)[-1] == "Nothing more found online."
+
+
+async def test_online_search_waits_until_you_stop_typing(conn, small_catalog, monkeypatch):
+    asked = []
+
+    def feedly(request):
+        asked.append(request.url.params["query"])
+        return httpx.Response(200, content=PYTHON_ANSWER)
+
+    monkeypatch.setattr(
+        fetch, "make_client", lambda: httpx.AsyncClient(transport=httpx.MockTransport(feedly))
+    )
+    app = make_app(conn)
+    async with app.run_test(size=SIZE) as pilot:
+        await pilot.press("slash", *"python")  # six key presses, no pause after the last
+        await pilot.pause()
+        assert asked == []  # nothing sent yet
+        assert notes(app)[-1] == "searching…"
+
+        await pilot.pause(0.7)  # longer than the half second mentat waits
+        await settle(app, pilot)
+        assert asked == ["python"]  # one request, for the whole word
+        assert WEEKLY_URL in rows(app)
+
+
+async def test_online_results_follow_what_is_in_the_box(conn, small_catalog, no_delay, monkeypatch):
+    routes = {
+        online.search_url("py"): feedly_answer(("https://pypy.example/feed", "PyPy", 9)),
+        online.search_url("python"): PYTHON_ANSWER,
+    }
+    monkeypatch.setattr(fetch, "make_client", lambda: fake_client(routes))
+    app = make_app(conn)
+    async with app.run_test(size=SIZE) as pilot:
+        await pilot.press("slash", *"py")
+        await settle(app, pilot)
+        assert "https://pypy.example/feed" in rows(app)
+
+        await pilot.press(*"thon")
+        await settle(app, pilot)
+        assert "https://pypy.example/feed" not in rows(app)  # the old answer is gone
+        assert WEEKLY_URL in rows(app)
+
+        await pilot.press("tab")  # back to the categories: nothing online there
+        await settle(app, pilot)
+        assert rows(app) == ["News", "Programming", "Tech", "Brazil"]
+
+
+async def test_a_single_letter_is_not_sent_online(conn, small_catalog, no_delay, monkeypatch):
+    async def must_not_run(query):
+        raise AssertionError("the topic was sent online")
+
+    monkeypatch.setattr(online, "search", must_not_run)
+    app = make_app(conn)
+    async with app.run_test(size=SIZE) as pilot:
+        await pilot.press("slash", "p")
+        await settle(app, pilot)
+        assert rows(app) == [NEW_URL, RSS_URL]
+        assert notes(app) == []
+
+
+async def test_nothing_is_sent_when_online_search_is_off(
+    conn, small_catalog, catalog_only, no_delay, monkeypatch
+):
+    async def must_not_run(query):
+        raise AssertionError("the topic was sent online")
+
+    monkeypatch.setattr(online, "search", must_not_run)
+    app = make_app(conn)
+    async with app.run_test(size=SIZE) as pilot:
+        await pilot.press("slash", *"python")
+        await settle(app, pilot)
+        assert rows(app) == [NEW_URL, RSS_URL]
+        assert notes(app) == []
 
 
 # --- refreshing, status, errors, theme ---------------------------------------

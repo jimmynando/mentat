@@ -3,9 +3,9 @@ import io
 import pytest
 from rich.console import Console
 
-from mentat import catalog, cli, db, fetch
+from mentat import catalog, cli, config, db, fetch, online
 from mentat.catalog import CatalogFeed
-from tests.fakes import ATOM, FIXTURES, RSS, fake_client
+from tests.fakes import ATOM, FIXTURES, RSS, fake_client, feedly_answer
 
 RSS_URL = "https://rss.example.com/feed"
 ATOM_URL = "https://atom.example.com/feed"
@@ -109,34 +109,40 @@ def small_catalog(monkeypatch):
     return feeds
 
 
-def test_search_lists_matches_with_their_addresses(run, small_catalog):
+@pytest.fixture
+def catalog_only():
+    """Turn the online search off, as `online_search = false` in the settings does."""
+    config.set_value("online_search", False)
+
+
+def test_search_lists_matches_with_their_addresses(run, small_catalog, catalog_only):
     code, out, _ = run("search", "python")
     assert code == 0
     lines = [line.strip() for line in out.splitlines()]
-    assert lines[:4] == [
+    assert lines == [
         "Real Python · Programming",
         "https://realpython.example/feed",
         "Sample RSS · Tech",
         RSS_URL,
+        "",
+        "Subscribe to one with mentat add ADDRESS.",
     ]
-    assert "2 feeds found" in out
-    assert "mentat add ADDRESS" in out
 
 
-def test_search_takes_several_words_without_quotes(run, small_catalog):
+def test_search_takes_several_words_without_quotes(run, small_catalog, catalog_only):
     code, out, _ = run("search", "python", "real")
     assert code == 0
     assert "Real Python" in out and "Sample RSS" not in out
-    assert "1 feed found" in out
 
 
-def test_search_without_matches(run, small_catalog):
+def test_search_without_matches(run, small_catalog, catalog_only):
     code, out, _ = run("search", "knitting")
     assert code == 0
     assert "No feeds in the catalog match knitting" in out
+    assert "Know the site? Subscribe with mentat add ADDRESS" in out
 
 
-def test_search_marks_feeds_you_already_have(run, small_catalog):
+def test_search_marks_feeds_you_already_have(run, small_catalog, catalog_only):
     run("add", RSS_URL)
     _, out, _ = run("search", "python")
     assert "✓ Sample RSS · Tech" in out
@@ -144,26 +150,96 @@ def test_search_marks_feeds_you_already_have(run, small_catalog):
     assert "✓ marks feeds you already have" in out
 
 
-def test_search_shows_the_best_twenty_unless_asked_for_all(run, small_catalog):
+def test_search_shows_the_best_twenty_unless_asked_for_all(run, small_catalog, catalog_only):
     small_catalog += [
         CatalogFeed(f"Chess {n:02}", f"https://chess{n}.example/feed", "", "Chess", "topic")
         for n in range(25)
     ]
     _, out, _ = run("search", "chess")
     assert "Chess 19" in out and "Chess 20" not in out
-    assert "Showing the best 20 of 25 feeds" in out
+    assert "Showing the best 20 of 25" in out
 
     _, out, _ = run("search", "chess", "--all")
     assert "Chess 24" in out
-    assert "25 feeds found" in out
+    assert "Showing the best" not in out
 
 
-def test_search_prints_names_and_addresses_as_they_are(run, small_catalog):
+def test_search_prints_names_and_addresses_as_they_are(run, small_catalog, catalog_only):
     long_url = "https://long.example/" + "a" * 300 + "/feed[1]"
     small_catalog.append(CatalogFeed("Odd [name]", long_url, "", "Tech", "topic"))
     _, out, _ = run("search", "odd")
     assert "Odd [name] · Tech" in out  # brackets aren't swallowed as Rich markup
     assert long_url in out  # in one piece, so it can be copied
+
+
+# --- search, with online results ---------------------------------------------
+
+WEEKLY_URL = "https://weekly.example/feed"
+
+
+def test_search_adds_online_feeds_under_the_catalog_ones(run, network, small_catalog):
+    network[online.search_url("python")] = feedly_answer(
+        (WEEKLY_URL, "Python Weekly", 1984),
+        (RSS_URL, "Sample RSS, as Feedly calls it", 50),  # the catalog lists it already
+    )
+    code, out, _ = run("search", "python")
+    assert code == 0
+    assert [line.strip() for line in out.splitlines()] == [
+        "In the catalog",
+        "Real Python · Programming",
+        "https://realpython.example/feed",
+        "Sample RSS · Tech",
+        RSS_URL,
+        "",
+        "Online, from Feedly",
+        "Python Weekly · 2.0k readers",
+        WEEKLY_URL,
+        "",
+        "Subscribe to one with mentat add ADDRESS.",
+    ]
+
+
+def test_search_finds_online_what_the_catalog_lacks(run, network, small_catalog):
+    network[online.search_url("knitting")] = feedly_answer(("https://yarn.example/rss", "Yarn", 7))
+    code, out, _ = run("search", "knitting")
+    assert code == 0
+    assert "No feeds in the catalog match knitting" in out
+    assert "Yarn · 7 readers" in out
+    assert "Subscribe to one with mentat add ADDRESS" in out
+
+
+def test_search_marks_online_feeds_you_already_have(run, network, small_catalog):
+    network[online.search_url("sample")] = feedly_answer((ATOM_URL, "Sample Atom", 3))
+    run("add", ATOM_URL)
+    _, out, _ = run("search", "sample")
+    assert "✓ Sample Atom · 3 readers" in out
+    assert "✓ marks feeds you already have" in out
+
+
+def test_search_says_so_when_online_search_fails(run, small_catalog):
+    code, out, _ = run("search", "python")  # the test network doesn't know Feedly: "offline"
+    assert code == 0
+    assert "Real Python · Programming" in out  # the catalog's matches still stand
+    assert "Could not search online: could not connect" in out
+
+
+def test_search_with_nothing_found_anywhere(run, network, small_catalog):
+    network[online.search_url("knitting")] = feedly_answer()
+    code, out, _ = run("search", "knitting")
+    assert code == 0
+    assert "No feeds in the catalog match knitting" in out
+    assert "Nothing more found online" in out
+    assert "Know the site? Subscribe with mentat add ADDRESS" in out
+
+
+def test_search_asks_nobody_when_online_search_is_off(run, small_catalog, catalog_only, monkeypatch):
+    async def must_not_run(query):
+        raise AssertionError("the topic was sent online")
+
+    monkeypatch.setattr(online, "search", must_not_run)
+    code, out, _ = run("search", "python")
+    assert code == 0
+    assert "Feedly" not in out
 
 
 # --- import / export ---------------------------------------------------------

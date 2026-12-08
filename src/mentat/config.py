@@ -22,6 +22,11 @@ def load() -> dict:
         return {}
 
 
+def online_search() -> bool:
+    """Whether searches may also ask Feedly. On, unless the file says `online_search = false`."""
+    return load().get("online_search") is not False
+
+
 def set_value(key: str, value: str | int | bool) -> None:
     """Change one setting, keeping the others."""
     settings = load()

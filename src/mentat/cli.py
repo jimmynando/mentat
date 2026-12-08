@@ -10,7 +10,7 @@ from rich.console import Console
 from rich.markup import escape
 from rich.table import Table
 
-from mentat import catalog, db, fetch, opml
+from mentat import catalog, config, db, fetch, online, opml
 from mentat.render import plural
 
 out = Console(highlight=False)
@@ -47,10 +47,10 @@ def build_parser() -> argparse.ArgumentParser:
     add.add_argument("url", help="the feed's address, e.g. https://jvns.ca/atom.xml")
     add.add_argument("--title", help="your own name for the feed")
 
-    search = commands.add_parser("search", help="find feeds about a topic in the catalog")
+    search = commands.add_parser("search", help="find feeds about a topic")
     search.add_argument("topic", nargs="+", help="one or more words, e.g. python")
     search.add_argument(
-        "--all", action="store_true", help=f"show every match, not just the best {SEARCH_LIMIT}"
+        "--all", action="store_true", help=f"show every catalog match, not just the best {SEARCH_LIMIT}"
     )
 
     import_ = commands.add_parser("import", help="add the feeds listed in an OPML file")
@@ -114,37 +114,63 @@ def cmd_add(conn: sqlite3.Connection, args: argparse.Namespace) -> int:
 
 def cmd_search(conn: sqlite3.Connection, args: argparse.Namespace) -> int:
     topic = " ".join(args.topic)
-    found = catalog.search(topic)
-    if not found:
-        out.print(f"No feeds in the catalog match [bold]{escape(topic)}[/].")
-        out.print("  Know the site? Subscribe with [bold]mentat add ADDRESS[/].")
-        return 0
-
-    shown = found if args.all else found[:SEARCH_LIMIT]
     subscribed = {feed.url for feed in db.list_feeds_with_unread_counts(conn)}
+    ask_online = config.online_search()
 
-    # Two lines per feed rather than a table: a table has to break long
-    # addresses into pieces, and they are here to be copied into `mentat add`.
-    for feed in shown:
-        mark = "[green]✓[/]" if feed.url in subscribed else " "
-        out.print(
-            f"{mark} [bold]{escape(feed.title)}[/] [dim]· {escape(feed.category)}[/]",
-            no_wrap=True,
-            overflow="ellipsis",
-        )
-        out.print(f"    {escape(feed.url)}", soft_wrap=True)  # never cut or wrapped
-
-    if len(shown) < len(found):
-        out.print(
-            f"\nShowing the best {len(shown)} of {len(found)} feeds. "
-            "Add a word to narrow them down, or see them all with [bold]--all[/]."
-        )
+    # First the catalog: instant, and nothing leaves this machine.
+    found = catalog.search(topic)
+    shown = found if args.all else found[:SEARCH_LIMIT]
+    if found:
+        if ask_online:
+            out.print("[dim]In the catalog[/]")
+        print_feeds(shown, subscribed)
+        if len(shown) < len(found):
+            out.print(
+                f"  Showing the best {len(shown)} of {len(found)}. "
+                "Add a word to narrow them down, or see them all with [bold]--all[/]."
+            )
     else:
-        out.print(f"\n{len(found)} {plural(len(found), 'feed')} found.")
-    if any(feed.url in subscribed for feed in shown):
+        out.print(f"No feeds in the catalog match [bold]{escape(topic)}[/].")
+
+    # Then Feedly, for what the catalog lacks. A failure here is not fatal:
+    # the catalog's matches above still stand.
+    more: list[online.OnlineFeed] = []
+    if ask_online:
+        out.print("\n[dim]Online, from Feedly[/]")
+        try:
+            with out.status("Searching online…"):
+                answer = asyncio.run(online.search(topic))
+        except online.SearchError as exc:
+            out.print(f"  [yellow]Could not search online: {escape(str(exc))}[/]")
+        else:
+            listed = {feed.url for feed in found}
+            more = [feed for feed in answer if feed.url not in listed]
+            if more:
+                print_feeds(more, subscribed)
+            else:
+                out.print("  Nothing more found online.")
+
+    listed_feeds = [*shown, *more]
+    out.print()
+    if not listed_feeds:
+        out.print("Know the site? Subscribe with [bold]mentat add ADDRESS[/].")
+        return 0
+    if any(feed.url in subscribed for feed in listed_feeds):
         out.print("[green]✓[/] marks feeds you already have.")
     out.print("Subscribe to one with [bold]mentat add ADDRESS[/].")
     return 0
+
+
+def print_feeds(
+    feeds: list[catalog.CatalogFeed] | list[online.OnlineFeed], subscribed: set[str]
+) -> None:
+    # Two lines per feed rather than a table: a table has to break long
+    # addresses into pieces, and they are here to be copied into `mentat add`.
+    for feed in feeds:
+        mark = "[green]✓[/]" if feed.url in subscribed else " "
+        label = f" [dim]· {escape(feed.label)}[/]" if feed.label else ""
+        out.print(f"{mark} [bold]{escape(feed.title)}[/]{label}", no_wrap=True, overflow="ellipsis")
+        out.print(f"    {escape(feed.url)}", soft_wrap=True)  # never cut or wrapped
 
 
 def cmd_import(conn: sqlite3.Connection, args: argparse.Namespace) -> int:
