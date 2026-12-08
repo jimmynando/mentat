@@ -65,7 +65,7 @@ Given a normal web page, `mentat add` (and `a` in the reader) looks for the feed
 | `g` / `G` | first / last row; top / bottom of the article |
 | `space` | page down in the reader |
 
-Moving the highlight doesn't mark anything read: only opening an article does.
+Moving the highlight doesn't mark anything read: only opening an article does, here with `enter` or in your browser with `o`.
 
 **Actions**
 
@@ -73,8 +73,9 @@ Moving the highlight doesn't mark anything read: only opening an article does.
 |---|---|
 | `r` | refresh all feeds |
 | `a` | add a feed |
-| `/` | find feeds in the catalog (see below) |
+| `/` | find feeds by topic (see below) |
 | `d` | delete the highlighted feed (asks first) |
+| `o` | open the article in your web browser (and mark it read) |
 | `m` | toggle read / unread |
 | `A` | mark the whole feed read |
 | `u` | show unread only / show all |
@@ -149,9 +150,3 @@ uv run python scripts/build_catalog.py /tmp/awesome-rss-feeds   # rewrites src/m
 ```
 
 Work happens on a short branch per change, merged into `main` through a pull request.
-
-## Roadmap
-
-Ideas for later:
-
-- **Open in browser**: an `o` key that opens the current article in your web browser.

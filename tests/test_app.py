@@ -227,9 +227,76 @@ async def test_empty_database_shows_hint(tmp_path):
     async with app.run_test(size=SIZE) as pilot:
         (option,) = app.query_one("#articles").options
         assert "Press a to add one" in str(option.prompt)
-        await pilot.press("enter", "m", "A", "d", "u")  # nothing to act on: no crash
+        await pilot.press("enter", "m", "o", "A", "d", "u")  # nothing to act on: no crash
         assert app.is_running
     conn.close()
+
+
+# --- opening in the browser --------------------------------------------------
+
+
+def atom_articles(conn):
+    """Sample Atom's articles in the order the list shows them."""
+    feed = next(f for f in db.list_feeds_with_unread_counts(conn) if f.title == "Sample Atom")
+    return db.list_articles(conn, feed.id)
+
+
+async def test_o_opens_the_highlighted_article_in_the_browser(conn, opened):
+    first, second = atom_articles(conn)
+    app = make_app(conn)
+    async with app.run_test(size=SIZE) as pilot:
+        await pilot.press("o")  # from the feeds pane: the highlighted article
+        assert opened == [first.link]
+        assert unread(conn)["Sample Atom"] == 1  # reading it there counts as reading it
+
+        await pilot.press("enter", "j", "o")  # from the article list
+        assert opened == [first.link, second.link]
+        assert unread(conn)["Sample Atom"] == 0
+
+
+async def test_o_in_the_reader_opens_the_article_being_read(conn, opened):
+    first, second = atom_articles(conn)
+    app = make_app(conn)
+    async with app.run_test(size=SIZE) as pilot:
+        await pilot.press("enter", "j", "enter")  # read the second article
+        await pilot.press("k", "ctrl+down")  # highlight the first, then go to the reader
+        assert app.focused.id == "reader"
+
+        await pilot.press("o")
+        assert opened == [second.link]
+
+
+async def test_o_only_opens_web_addresses(conn, opened):
+    feed = db.list_feeds_with_unread_counts(conn)[0]
+    conn.execute("DELETE FROM articles WHERE feed_id = ?", (feed.id,))
+    conn.commit()
+    db.upsert_articles(
+        conn,
+        feed.id,
+        [
+            {"guid": "local", "title": "A local file", "link": "file:///etc/passwd"},
+            {"guid": "none", "title": "No link at all"},
+        ],
+    )
+    app = make_app(conn)
+    async with app.run_test(size=SIZE) as pilot:
+        await pilot.press("enter", "o", "j", "o")
+        assert opened == []
+        assert unread(conn)[feed.display_title] == 2  # nothing was opened, so nothing was read
+
+
+async def test_o_copes_when_the_article_is_not_in_the_list(conn, opened):
+    first, _ = atom_articles(conn)
+    app = make_app(conn)
+    async with app.run_test(size=SIZE) as pilot:
+        await pilot.press("enter", "enter", "m")  # read the first article, then mark it unread
+        await pilot.press("ctrl+left", "j")  # the list now shows the other feed
+        await pilot.press("ctrl+right", "ctrl+down", "o")  # into the reader, and open it
+        await pilot.pause()
+
+        assert opened == [first.link]
+        assert app.is_running
+        assert unread(conn)["Sample Atom"] == 1  # marked read, though it wasn't on screen
 
 
 # --- finding feeds -----------------------------------------------------------
