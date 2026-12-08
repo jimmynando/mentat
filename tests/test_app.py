@@ -740,10 +740,10 @@ async def test_changing_theme_saves_it_and_recolours(conn):
         await pilot.pause()
         assert not config.path().exists()  # starting up doesn't write settings
 
-        app.theme = "gruvbox"
+        app.theme = "dracula"
         await pilot.pause()
 
-        assert config.load() == {"theme": "gruvbox"}
+        assert config.load() == {"theme": "dracula"}
         dot = app.query_one("#feeds").options[0].prompt.columns[0]._cells[0]
         assert dot.style == app.get_css_variables()["accent"]
 
