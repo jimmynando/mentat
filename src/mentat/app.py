@@ -20,7 +20,7 @@ from textual.widgets.option_list import Option, OptionDoesNotExist
 from mentat import catalog, config, db, fetch, online, render
 from mentat.render import plural
 
-DEFAULT_THEME = "tokyo-night"
+DEFAULT_THEME = "gruvbox"
 
 # Where ctrl+arrow goes from each pane. The screen is a grid:
 #   Feeds | Articles
