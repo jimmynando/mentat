@@ -8,7 +8,7 @@ A good-looking terminal RSS reader, built with Python and [Textual](https://text
 - Read/unread tracking stored locally, so it works offline
 - Refreshes on start and every 15 minutes while open
 - Subscribe with a site's address: mentat finds its feed for you
-- Find feeds in a built-in catalog of ~800 popular ones: press `/` in the reader, or run `mentat search`
+- Find feeds in a built-in catalog of ~700 popular ones: press `/` in the reader, or run `mentat search`
 - OPML import and export, to move your feed list from or to another reader
 - 20+ colour themes; your choice is remembered
 
@@ -124,7 +124,7 @@ Tests never touch your real database, settings or the internet: `tests/conftest.
 | `cli.py` | the `mentat` command and its subcommands |
 | `app.py`, `app.tcss` | the Textual app and its styles |
 
-The catalog is built from [awesome-rss-feeds](https://github.com/plenaryapp/awesome-rss-feeds) (public domain). To pick up changes made to that list:
+The catalog is built from [awesome-rss-feeds](https://github.com/plenaryapp/awesome-rss-feeds) (public domain). The build fetches every feed in that list and leaves out the ones whose site says they are gone or refuses automated readers. A feed whose site gave no answer at all is kept, because that can be your network blocking the site rather than a dead feed. It needs the internet and takes about ten minutes. Run it now and then, to pick up changes to the list and to drop feeds that have died:
 
 ```bash
 git clone https://github.com/plenaryapp/awesome-rss-feeds /tmp/awesome-rss-feeds
@@ -138,7 +138,7 @@ Work happens on a short branch per change, merged into `main` through a pull req
 Ideas for later:
 
 - **Search for feeds by topic**: press `/` in the reader (or run `mentat search python`), type a topic, and subscribe to a result with `enter`. With an empty search, browse by category.
-  - Results come first from a built-in catalog of ~800 popular feeds from [awesome-rss-feeds](https://github.com/plenaryapp/awesome-rss-feeds) (public domain). It is instant, works offline and is private.
+  - Results come first from a built-in catalog of ~700 popular feeds from [awesome-rss-feeds](https://github.com/plenaryapp/awesome-rss-feeds) (public domain). It is instant, works offline and is private.
   - Then from an online search (Feedly's public search), for niche topics the catalog lacks. This sends your search words to Feedly, so there will be a setting to turn it off.
   - Planned in four steps: the catalog (done), `mentat search` (done), the search screen (done), then online results.
 - **Open in browser**: an `o` key that opens the current article in your web browser.
