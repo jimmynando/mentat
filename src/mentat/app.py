@@ -15,7 +15,7 @@ from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.content import Content
 from textual.screen import ModalScreen
 from textual.widgets import Footer, Input, Label, Markdown, OptionList, Static
-from textual.widgets.option_list import Option
+from textual.widgets.option_list import Option, OptionDoesNotExist
 
 from mentat import catalog, config, db, fetch, online, render
 from mentat.render import plural
@@ -330,9 +330,10 @@ class MentatApp(App):
         Binding("a", "add_feed", "Add"),
         Binding("slash", "search_feeds", "Find"),
         Binding("d", "delete_feed", "Delete"),
+        Binding("o", "open_in_browser", "Open"),
         Binding("m", "toggle_read", "Read/unread"),
         Binding("A", "mark_all_read", "All read"),
-        Binding("u", "toggle_unread_only", "Unread only"),
+        Binding("u", "toggle_unread_only", "Unread"),
         Binding("q", "quit", "Quit"),
         Binding("ctrl+left", "move('left')", show=False),
         Binding("ctrl+right", "move('right')", show=False),
@@ -528,9 +529,12 @@ class MentatApp(App):
         await self.show_article(article)
 
     def redraw_article(self, article: db.Article) -> None:
-        self.query_one("#articles", OptionList).replace_option_prompt(
-            str(article.id), self.article_prompt(article, datetime.now(UTC))
-        )
+        try:
+            self.query_one("#articles", OptionList).replace_option_prompt(
+                str(article.id), self.article_prompt(article, datetime.now(UTC))
+            )
+        except OptionDoesNotExist:
+            pass  # the list is showing another feed, or hides read articles
 
     async def show_article(self, article: db.Article) -> None:
         body = render.html_to_markdown(article.content)
@@ -578,6 +582,32 @@ class MentatApp(App):
             self.query_one(f"#{target}").focus()
 
     # --- actions on articles -----------------------------------------------------
+
+    def current_article(self) -> db.Article | None:
+        """The article an action is about: the one being read when you are in
+        the reader, otherwise the highlighted one in the list."""
+        if self.current_pane() == "reader" and self.open_article_id is not None:
+            return db.get_article(self.conn, self.open_article_id)
+        option = self.query_one("#articles", OptionList).highlighted_option
+        if option is None or option.id is None:
+            return None
+        return db.get_article(self.conn, int(option.id))
+
+    def action_open_in_browser(self) -> None:
+        article = self.current_article()
+        if article is None:
+            return
+        # Only web addresses: a feed could also carry file: or javascript: links,
+        # and those are not for a browser to be handed blindly.
+        if not (article.link or "").startswith(("http://", "https://")):
+            self.notify("This article has no web address.", severity="warning")
+            return
+        self.open_url(article.link)
+        self.notify(f"Opening {article.link} in your browser…", timeout=3, markup=False)
+        if not article.read:  # reading it in the browser counts as reading it
+            db.mark_read(self.conn, article.id)
+            self.redraw_article(replace(article, read=True))
+            self.refresh_counts()
 
     def action_toggle_read(self) -> None:
         option = self.query_one("#articles", OptionList).highlighted_option
